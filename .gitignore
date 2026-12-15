@@ -1,0 +1,28 @@
+# --- Build output (generated, never commit) ---
+build/
+out/
+cmake-build-*/
+
+# --- Secrets: API keys live here, NEVER commit ---
+.env
+
+# --- Local caches / downloaded documents ---
+cache/
+*.sqlite
+*.db
+
+# --- AI model weights (multi-GB files) ---
+*.gguf
+
+# --- Editor / OS noise ---
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+.DS_Store
+
+# --- Local-only notes (not part of the public repo) ---
+CLAUDE.md
+docs/learning/
+docs/tasks/
