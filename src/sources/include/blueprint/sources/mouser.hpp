@@ -1,0 +1,42 @@
+#pragma once
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "blueprint/net/http.hpp"
+#include "blueprint/result.hpp"
+
+namespace bp::sources {
+
+// One part from a Mouser search response.
+struct MouserPart {
+    std::string manufacturer_part_number;
+    std::string manufacturer;
+    std::string description;
+    std::string category;
+    std::string datasheet_url;     // often empty
+    std::string product_url;
+    std::string lifecycle_status;  // often empty
+    std::string mouser_part_number;
+};
+
+// Parses a Mouser search response body. Fails if the JSON is invalid or the
+// response's "Errors" array is non-empty (Mouser reports errors with HTTP 200).
+Result<std::vector<MouserPart>> parse_search_response(std::string_view json_body);
+
+// Client for the Mouser Search API (v1).
+// Free tier: 30 calls/min, 1000 calls/day, 50 results/call.
+class MouserClient {
+public:
+    MouserClient(std::string api_key, const net::HttpClient& http);
+
+    // Exact part-number search. Returns the raw JSON response body.
+    Result<std::string> search_part_number(std::string_view part_number) const;
+
+private:
+    std::string api_key_;
+    const net::HttpClient& http_;
+};
+
+}  // namespace bp::sources

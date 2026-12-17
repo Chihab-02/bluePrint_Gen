@@ -5,7 +5,7 @@ project(BluePrintGen
     DESCRIPTION "Generate engineering blueprints of embedded devices"
     LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -17,6 +17,14 @@ add_library(bp_warnings INTERFACE)
 target_compile_options(bp_warnings INTERFACE
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror)
 
+find_package(CURL 8 REQUIRED)
+
 add_subdirectory(src/core)
+add_subdirectory(src/json)
+add_subdirectory(src/net)
+add_subdirectory(src/sources)
 add_subdirectory(src/render)
 add_subdirectory(src/cli)
+
+enable_testing()
+add_subdirectory(tests)
