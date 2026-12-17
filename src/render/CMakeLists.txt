@@ -1,5 +1,6 @@
 add_library(bp_render STATIC
-    src/markdown.cpp)
+    src/markdown.cpp
+    src/svg.cpp)
 
 target_include_directories(bp_render PUBLIC include)
 

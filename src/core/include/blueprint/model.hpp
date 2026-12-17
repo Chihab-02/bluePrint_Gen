@@ -25,6 +25,8 @@ enum class DocumentKind {
 
 enum class Confidence { Low, Medium, High };
 
+enum class PinKind { Unknown, Io, Power, Control, Other };   // Control = reset/boot
+
 std::string_view to_string(DeviceType type) noexcept;
 std::string_view to_string(DocumentKind kind) noexcept;
 std::string_view to_string(Confidence confidence) noexcept;
@@ -78,6 +80,7 @@ struct Pin {
     std::optional<int> number;            // absent when there is no fixed numbering
     std::vector<std::string> functions;   // [0] = function after reset, then alternates
     std::string source_id;
+    PinKind kind = PinKind::Unknown;
 };
 
 struct Tooling {

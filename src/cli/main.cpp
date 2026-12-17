@@ -1,4 +1,6 @@
+#include <chrono>
 #include <cstdlib>
+#include <format>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -6,8 +8,10 @@
 #include "blueprint/config.hpp"
 #include "blueprint/net/http.hpp"
 #include "blueprint/render/markdown.hpp"
+#include "blueprint/render/svg.hpp"
 #include "blueprint/sample.hpp"
 #include "blueprint/sources/mouser.hpp"
+#include "blueprint/sources/st_pin_data.hpp"
 #include "blueprint/version.hpp"
 
 namespace {
@@ -16,16 +20,51 @@ void print_usage() {
     std::cerr << "BluePrint-Gen v" << bp::version() << '\n'
               << "usage:\n"
               << "  blueprint <device-or-part-number>   print the built-in sample blueprint\n"
+              << "  blueprint --svg <device>            blueprint sheet as SVG\n"
               << "  blueprint --mouser <part-number>    look up a part on Mouser\n";
 }
 
-int run_sample(std::string_view query) {
+std::string today() {
+    return std::format("{:%F}", std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now()));
+}
+
+bool is_stm32(std::string_view part) {
+    if (part.size() < 5) return false;
+    std::string prefix(part.substr(0, 5));
+    for (char& c : prefix) c = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+    return prefix == "STM32";
+}
+
+// Built-in sample data (if it matches) enriched with structured sources.
+bp::Blueprint build_blueprint(std::string_view query) {
     bp::Blueprint blueprint = bp::make_sample_blueprint();
     if (query != blueprint.query) {
-        std::cerr << "note: only the built-in sample (" << blueprint.query
-                  << ") is available; showing it instead.\n";
+        blueprint = bp::Blueprint{};
+        blueprint.query = std::string(query);
+        blueprint.identity.part_number = std::string(query);
     }
-    std::cout << bp::render::to_markdown(blueprint);
+
+    if (is_stm32(query)) {
+        const bp::net::HttpClient http;
+        const bp::sources::StPinDataClient st(http);
+        const auto mcu = st.fetch(query);
+        if (mcu) {
+            bp::sources::apply_st_mcu(blueprint, *mcu, today());
+            std::cerr << "ST pin data: " << mcu->ref_name << " (" << mcu->pins.size() << " pins)\n";
+        } else {
+            std::cerr << "warning: " << mcu.error().message << '\n';
+        }
+    }
+    return blueprint;
+}
+
+int run_svg(std::string_view query) {
+    std::cout << bp::render::to_svg(build_blueprint(query));
+    return EXIT_SUCCESS;
+}
+
+int run_sample(std::string_view query) {
+    std::cout << bp::render::to_markdown(build_blueprint(query));
     return EXIT_SUCCESS;
 }
 
@@ -79,6 +118,9 @@ int run_mouser(std::string_view part_number) {
 int main(int argc, char* argv[]) {
     const bp::net::CurlGlobal curl_global;
 
+    if (argc == 3 && std::string_view(argv[1]) == "--svg") {
+        return run_svg(argv[2]);
+    }
     if (argc == 3 && std::string_view(argv[1]) == "--mouser") {
         return run_mouser(argv[2]);
     }
