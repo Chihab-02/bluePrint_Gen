@@ -21,6 +21,7 @@ find_package(CURL 8 REQUIRED)
 
 add_subdirectory(src/core)
 add_subdirectory(src/json)
+add_subdirectory(src/xml)
 add_subdirectory(src/net)
 add_subdirectory(src/sources)
 add_subdirectory(src/render)
