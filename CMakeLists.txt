@@ -27,6 +27,7 @@ add_subdirectory(src/sexpr)
 add_subdirectory(src/archive)
 add_subdirectory(src/net)
 add_subdirectory(src/sources)
+add_subdirectory(src/resolve)
 add_subdirectory(src/render)
 add_subdirectory(src/cli)
 

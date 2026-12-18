@@ -80,11 +80,27 @@ Input → Identify → Source gathering → Document fetch/extract → Validate 
 | `xml` | XML parser (elements, attributes, entities, CDATA) | ✅ |
 | `sexpr` | S-expression parser (KiCad file format) | ✅ |
 | `archive` | gzip decompression (zlib) and streaming tar reader | ✅ |
+| `resolve` | Runs every source and merges the results: identify the part, gather, merge (trust order, conflict notes, package check, source ids) | ✅ |
 | `sources` | External data sources | ✅ DigiKey, ✅ Mouser, ✅ ST pin data, ✅ KiCad symbols |
 | `identify` | Part-number normalization and decoding | planned |
 | `fetch` / `extract` | Document download, link checking, PDF text extraction | planned |
 | `validate` | Cross-checking data between sources | planned |
 | `cache` | SQLite storage | planned |
+
+### How a query is resolved
+
+```
+query ──▶ identify ──▶ gather ──▶ merge ──▶ one Blueprint + per-source report
+          (DigiKey,     (every     (vendor > distributor > library;
+           Mouser;      available   disagreements kept as notes;
+           ask the      source)     library pins checked against the
+           user if                  listed package; ids renumbered)
+           needed)
+```
+
+Each source implements one interface (`bp::resolve::Source`) and returns its findings as a
+tagged fragment; only the merge step writes the final blueprint. The question "which part did
+you mean?" goes through a `Chooser` interface (a terminal prompt in the CLI).
 
 ## Building
 
@@ -146,6 +162,7 @@ src/
   archive/  gzip + tar reader
   net/      HTTP client
   sources/  external data sources (DigiKey, Mouser, ST pin data, KiCad symbols)
+  resolve/  source interface, resolver and merge rules
   render/   output formats (Markdown, SVG drawing set)
   cli/      executable entry point
 tests/      unit tests

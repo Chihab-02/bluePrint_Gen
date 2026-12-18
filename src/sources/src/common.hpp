@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "blueprint/model.hpp"
+#include "blueprint/sources/lifecycle.hpp"
 
 namespace bp::sources::detail {
 
@@ -32,12 +33,7 @@ inline DeviceType type_from_category(std::string_view category) {
     return DeviceType::Unknown;
 }
 
-inline bool lifecycle_is_risky(std::string_view status) {
-    const std::string s = lower(status);
-    return contains(s, "not recommended") || contains(s, "not for new designs") || contains(s, "obsolete") ||
-           contains(s, "end of life") || contains(s, "eol") || contains(s, "discontinued") ||
-           contains(s, "last time buy");
-}
+using sources::lifecycle_is_risky;
 
 inline void add_spec_if_missing(Blueprint& bp, std::string_view name, const std::string& value,
                                 const std::string& source_id) {

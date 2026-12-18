@@ -13,6 +13,7 @@ bp_add_unit_test(archive_tests bp_archive ZLIB::ZLIB)
 bp_add_unit_test(net_tests     bp_net)
 bp_add_unit_test(sources_tests bp_sources bp_archive ZLIB::ZLIB)
 bp_add_unit_test(render_tests  bp_render bp_xml)
+bp_add_unit_test(resolve_tests bp_resolve)
 
 # CLI tests: run the real executable in an empty directory (no .env, no cache)
 # in offline mode with the API key cleared, so none of them reach the network.
