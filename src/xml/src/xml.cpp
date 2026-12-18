@@ -42,7 +42,21 @@ bool is_name_char(char c) {
            c == '_' || c == ':' || c == '-' || c == '.' || static_cast<unsigned char>(c) >= 0x80;
 }
 
-void append_utf8(std::string& out, std::uint32_t cp) {
+// XML 1.0 Char production (section 2.2), additionally excluding Unicode
+// noncharacters (U+FDD0..U+FDEF and U+xxFFFE/U+xxFFFF in every plane).
+bool is_allowed_char(std::uint32_t cp) {
+    if (cp == 0x9 || cp == 0xA || cp == 0xD) return true;
+    if (cp < 0x20) return false;
+    if (cp >= 0xD800 && cp <= 0xDFFF) return false;
+    if (cp > 0x10FFFF) return false;
+    if (cp >= 0xFDD0 && cp <= 0xFDEF) return false;
+    if ((cp & 0xFFFE) == 0xFFFE) return false;
+    return true;
+}
+
+// Fails on values that have no UTF-8 encoding (surrogates, > U+10FFFF).
+bool append_utf8(std::string& out, std::uint32_t cp) {
+    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
     if (cp < 0x80) {
         out += static_cast<char>(cp);
     } else if (cp < 0x800) {
@@ -58,6 +72,7 @@ void append_utf8(std::string& out, std::uint32_t cp) {
         out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
         out += static_cast<char>(0x80 | (cp & 0x3F));
     }
+    return true;
 }
 
 class Parser {
@@ -95,6 +110,44 @@ private:
         return true;
     }
 
+    // Skips a DOCTYPE declaration without interpreting it. The internal subset
+    // ([...]) may contain '>' inside declarations, quoted literals, comments and
+    // processing instructions, so only a '>' outside all of those ends it.
+    // Entities declared there are not expanded; references to them fail later
+    // as unknown entities.
+    Result<bool> skip_doctype() {
+        pos_ += 9;  // "<!DOCTYPE"
+        int bracket_depth = 0;
+        while (!at_end()) {
+            if (starts_with("<!--")) {
+                if (auto ok = skip_past("-->"); !ok) return ok;
+                continue;
+            }
+            if (starts_with("<?")) {
+                if (auto ok = skip_past("?>"); !ok) return ok;
+                continue;
+            }
+            const char c = text_[pos_];
+            if (c == '"' || c == '\'') {
+                const auto end = text_.find(c, pos_ + 1);
+                if (end == std::string_view::npos) return error("unterminated literal in DOCTYPE");
+                pos_ = end + 1;
+                continue;
+            }
+            if (c == '[') {
+                ++bracket_depth;
+            } else if (c == ']') {
+                if (bracket_depth == 0) return error("unbalanced ']' in DOCTYPE");
+                --bracket_depth;
+            } else if (c == '>' && bracket_depth == 0) {
+                ++pos_;
+                return true;
+            }
+            ++pos_;
+        }
+        return error("unterminated DOCTYPE");
+    }
+
     // Whitespace, comments, processing instructions and DOCTYPE.
     Result<bool> skip_misc() {
         while (true) {
@@ -105,7 +158,7 @@ private:
             } else if (starts_with("<!--")) {
                 ok = skip_past("-->");
             } else if (starts_with("<!DOCTYPE")) {
-                ok = skip_past(">");
+                ok = skip_doctype();
             } else {
                 return true;
             }
@@ -141,10 +194,10 @@ private:
                 const std::string_view digits = entity.substr(hex ? 2 : 1);
                 std::uint32_t cp = 0;
                 const auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), cp, hex ? 16 : 10);
-                if (ec != std::errc{} || ptr != digits.data() + digits.size() || cp > 0x10FFFF) {
+                if (ec != std::errc{} || ptr != digits.data() + digits.size() ||
+                    !is_allowed_char(cp) || !append_utf8(out, cp)) {
                     return error("invalid character reference");
                 }
-                append_utf8(out, cp);
             } else {
                 return error("unknown entity &" + std::string(entity) + ";");
             }
