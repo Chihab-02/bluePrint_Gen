@@ -14,6 +14,7 @@
 
 #include "blueprint/config.hpp"
 #include "blueprint/net/http.hpp"
+#include "blueprint/process/process.hpp"
 #include "blueprint/render/markdown.hpp"
 #include "blueprint/render/svg.hpp"
 #include "blueprint/resolve/default_sources.hpp"
@@ -35,6 +36,7 @@ void print_usage() {
               << "  blueprint <device-or-part-number>   print the built-in sample blueprint\n"
               << "  blueprint --svg <device>            blueprint overview sheet as SVG\n"
               << "  blueprint --sheets <dir> <device>   full drawing set, one SVG per sheet\n"
+              << "  blueprint --png <dir> <device>      drawing set as SVG + PNG (needs rsvg-convert)\n"
               << "  blueprint --mouser <part-number>    look up a part on Mouser\n";
 }
 
@@ -147,6 +149,30 @@ int run_sheets(const std::filesystem::path& dir, std::string_view query) {
     return paths.empty() ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
+// Sheets as SVG plus a PNG of each, rendered by rsvg-convert (librsvg).
+int run_png(const std::filesystem::path& dir, std::string_view query) {
+    constexpr std::string_view kWidthPx = "2400";   // A3-ish sheet at about 150 dpi
+    const auto paths = write_sheets(dir, query);
+    if (paths.empty()) return EXIT_FAILURE;
+    for (const auto& svg : paths) {
+        std::filesystem::path png = svg;
+        png.replace_extension(".png");
+        const auto status =
+            bp::process::run({"rsvg-convert", "--width", std::string(kWidthPx), "--output", png.string(), svg.string()});
+        if (!status) {
+            std::cerr << "error: " << status.error().message
+                      << " (install librsvg: pacman -S mingw-w64-ucrt-x86_64-librsvg)\n";
+            return EXIT_FAILURE;
+        }
+        if (*status != 0) {
+            std::cerr << "error: rsvg-convert failed (exit code " << *status << ") for " << svg.string() << '\n';
+            return EXIT_FAILURE;
+        }
+        std::cout << png.string() << '\n';
+    }
+    return EXIT_SUCCESS;
+}
+
 int run_sample(std::string_view query) {
     std::cout << bp::render::to_markdown(build_blueprint(query));
     return EXIT_SUCCESS;
@@ -202,6 +228,9 @@ int main(int argc, char* argv[]) {
     }
     if (argc == 4 && std::string_view(argv[1]) == "--sheets") {
         return run_sheets(argv[2], argv[3]);
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--png") {
+        return run_png(argv[2], argv[3]);
     }
     if (argc == 3 && std::string_view(argv[1]) == "--mouser") {
         return run_mouser(argv[2]);

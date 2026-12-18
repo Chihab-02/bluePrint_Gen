@@ -14,6 +14,7 @@ bp_add_unit_test(net_tests     bp_net)
 bp_add_unit_test(sources_tests bp_sources bp_archive ZLIB::ZLIB)
 bp_add_unit_test(render_tests  bp_render bp_xml)
 bp_add_unit_test(resolve_tests bp_resolve)
+bp_add_unit_test(process_tests bp_process)
 
 # CLI tests: run the real executable in an empty directory (no .env, no cache)
 # in offline mode with the API key cleared, so none of them reach the network.
@@ -50,3 +51,9 @@ bp_add_cli_exit_test(mouser_missing_key --mouser STM32F103C8T6)
 # Offline success path: a non-STM32 query renders without any fetch.
 bp_add_cli_test(markdown_offline "# .*ESP32" ESP32-S3)
 bp_add_cli_test(sheets_offline "03-peripheral-map.svg" --sheets sheets ESP32-S3)
+bp_add_cli_test(png_missing_arg     "usage:" --png out)
+# PNG export needs librsvg's rsvg-convert; only tested where it is installed.
+find_program(BP_RSVG_CONVERT rsvg-convert)
+if(BP_RSVG_CONVERT)
+    bp_add_cli_test(png_offline "03-peripheral-map.png" --png "png sheets" ESP32-S3)
+endif()

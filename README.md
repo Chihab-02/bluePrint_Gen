@@ -115,6 +115,9 @@ cmake --build --preset debug
 ./build/debug/bin/blueprint --svg STM32F103C8T6 > STM32F103C8T6.svg
 rsvg-convert -w 2400 STM32F103C8T6.svg -o STM32F103C8T6.png
 
+# Whole drawing set as SVG + PNG (runs rsvg-convert for you)
+./build/debug/bin/blueprint --png out/STM32F103C8T6 STM32F103C8T6
+
 # Whole drawing set as one multi-page PDF
 ./build/debug/bin/blueprint --sheets out/STM32F103C8T6 STM32F103C8T6
 rsvg-convert -f pdf -o STM32F103C8T6.pdf out/STM32F103C8T6/*.svg
@@ -161,6 +164,7 @@ src/
   sexpr/    S-expression parser
   archive/  gzip + tar reader
   net/      HTTP client
+  process/  runs external programs without a shell (PNG export)
   sources/  external data sources (DigiKey, Mouser, ST pin data, KiCad symbols)
   resolve/  source interface, resolver and merge rules
   render/   output formats (Markdown, SVG drawing set)
