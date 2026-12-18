@@ -45,12 +45,24 @@ std::string alternate_functions(const Pin& pin) {
     return text.empty() ? "-" : text;
 }
 
+// Ball / pad labels in grid order: row letters by length then alphabet
+// (A..Y, then AA, AB, ...), then the column number ("A8" < "A10" < "B1" < "AA2").
+bool pad_less(std::string_view a, std::string_view b) {
+    const auto letters = [](std::string_view s) { return s.substr(0, s.find_first_of("0123456789")); };
+    const std::string_view la = letters(a), lb = letters(b);
+    if (la.size() != lb.size()) return la.size() < lb.size();
+    if (la != lb) return la < lb;
+    return natural_less(a, b);
+}
+
 std::vector<const Pin*> ordered_pins(const Blueprint& bp) {
     std::vector<const Pin*> pins;
     for (const Pin& pin : bp.pinout) pins.push_back(&pin);
     std::stable_sort(pins.begin(), pins.end(), [](const Pin* a, const Pin* b) {
         if (a->number.has_value() != b->number.has_value()) return a->number.has_value();
         if (a->number && b->number) return *a->number < *b->number;
+        if (a->pad.has_value() != b->pad.has_value()) return a->pad.has_value();
+        if (a->pad && b->pad) return pad_less(*a->pad, *b->pad);
         return natural_less(a->name, b->name);
     });
     return pins;
@@ -110,7 +122,7 @@ void draw_panel(Svg& svg, double x, const std::vector<Row>& rows) {
         if (row.index % 2 == 1) svg.rect(x, y, kPanelW, row.height, "row-alt");
         const double base = y + 11;
         const Pin& pin = *row.pin;
-        svg.text(x + kColNumber, base, pin.number ? std::to_string(*pin.number) : "-", "t-small", "end");
+        svg.text(x + kColNumber, base, pin.number ? std::to_string(*pin.number) : pin.pad.value_or("-"), "t-small", "end");
         svg.rect(x + kColMarker, base - 7, 14, 6, pin_class(pin.kind));
         svg.text(x + kColType, base, std::string(pin_kind_label(pin.kind)), "t-tiny");
         svg.text(x + kColName, base, fit(pin.name, name_chars), "t-small t-bold");

@@ -12,6 +12,7 @@
 #include "blueprint/render/markdown.hpp"
 #include "blueprint/render/svg.hpp"
 #include "blueprint/sample.hpp"
+#include "blueprint/sources/kicad.hpp"
 #include "blueprint/sources/mouser.hpp"
 #include "blueprint/sources/st_pin_data.hpp"
 #include "blueprint/version.hpp"
@@ -38,8 +39,52 @@ bool is_stm32(std::string_view part) {
     return prefix == "STM32";
 }
 
+bool offline_mode() {
+    const auto value = bp::read_setting("BLUEPRINT_OFFLINE");
+    return value && *value != "0";
+}
+
+std::filesystem::path cache_dir() {
+    return bp::read_setting("BLUEPRINT_CACHE_DIR").value_or("cache");
+}
+
+void add_kicad_pins(bp::Blueprint& blueprint, std::string_view query, bool offline) {
+    const bp::net::HttpClient http(bp::net::HttpOptions{.connect_timeout = std::chrono::seconds(10),
+                                                        .total_timeout = std::chrono::seconds(180),
+                                                        .max_redirects = 5});
+    bp::sources::KicadLibrary library(http, cache_dir(), offline);
+    if (auto ok = library.open(); !ok) {
+        std::cerr << "warning: " << ok.error().message << '\n';
+        return;
+    }
+    if (!library.warning().empty()) std::cerr << "warning: " << library.warning() << '\n';
+
+    using Kind = bp::sources::SymbolMatch::Kind;
+    const auto match = bp::sources::match_symbol(library.index(), query);
+    if (match.kind == Kind::None || match.kind == Kind::Ambiguous) {
+        std::cerr << "KiCad: " << (match.kind == Kind::None ? "no symbol for " : "ambiguous symbol for ") << query;
+        if (!match.candidates.empty()) {
+            std::cerr << "; candidates:";
+            for (const auto& candidate : match.candidates) std::cerr << ' ' << candidate;
+        }
+        std::cerr << '\n';
+        return;
+    }
+    const auto symbol = library.load(match.path);
+    if (!symbol) {
+        std::cerr << "warning: " << symbol.error().message << '\n';
+        return;
+    }
+    const bool exact = match.kind == Kind::Exact || match.kind == Kind::Wildcard;
+    bp::sources::apply_kicad_symbol(blueprint, *symbol, bp::sources::library_of(match.path),
+                                    library.source_url(match.path), today(), exact);
+    std::cerr << "KiCad: " << bp::sources::library_of(match.path) << '/' << symbol->name << " ("
+              << symbol->pins.size() << " pins" << (exact ? "" : ", matched by prefix") << ")\n";
+}
+
 // Built-in sample data (if it matches) enriched with structured sources.
 bp::Blueprint build_blueprint(std::string_view query) {
+    const bool offline = offline_mode();
     bp::Blueprint blueprint = bp::make_sample_blueprint();
     if (query != blueprint.query) {
         blueprint = bp::Blueprint{};
@@ -47,7 +92,7 @@ bp::Blueprint build_blueprint(std::string_view query) {
         blueprint.identity.part_number = std::string(query);
     }
 
-    if (is_stm32(query)) {
+    if (is_stm32(query) && !offline) {
         const bp::net::HttpClient http;
         const bp::sources::StPinDataClient st(http);
         const auto mcu = st.fetch(query);
@@ -60,7 +105,9 @@ bp::Blueprint build_blueprint(std::string_view query) {
     }
 
     // Distributor data for any part; skipped (not an error) without an API key.
-    if (const auto api_key = bp::read_setting("MOUSER_API_KEY")) {
+    if (offline) {
+        std::cerr << "note: offline mode; using cached data only\n";
+    } else if (const auto api_key = bp::read_setting("MOUSER_API_KEY")) {
         const bp::net::HttpClient http(bp::net::HttpOptions{.max_redirects = 0});
         const bp::sources::MouserClient mouser(*api_key, http);
         const auto parts = mouser.search(query);
@@ -81,6 +128,9 @@ bp::Blueprint build_blueprint(std::string_view query) {
     } else {
         std::cerr << "note: MOUSER_API_KEY not set; skipping distributor lookup\n";
     }
+
+    // Generic pin source for parts without a vendor pin database.
+    if (blueprint.pinout.empty()) add_kicad_pins(blueprint, query, offline);
     return blueprint;
 }
 

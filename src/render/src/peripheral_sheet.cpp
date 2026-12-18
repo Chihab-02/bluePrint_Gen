@@ -175,14 +175,21 @@ std::string draw_page(const Blueprint& bp, const std::vector<PeripheralRoutes>& 
 
     const Totals totals = count(map);
     const std::string source = bp.pinout.empty() ? "[--]" : source_label(bp, bp.pinout.front().source_id);
-    draw_table_footer(svg, bp, sheet, "HOW TO READ", {
+    std::vector<std::string> notes = {
         std::format("{} peripheral instances  ·  {} signals  ·  {} pin options  ·  derived from pin data {}",
                     totals.instances, totals.signals, totals.routes, source),
         "Each card is one peripheral instance; each row lists every pin that can carry that signal.",
         "A pin carries one function at a time: pick one pin per signal without collisions (see table 2).",
         "Pin choice may be constrained by remap groups (STM32F1 AFIO) or AF numbers: check the datasheet.",
         "OTHER collects functions without an INSTANCE_SIGNAL name.",
-    });
+    };
+    // Sparse function data means the source lists few alternates, not that the part has few.
+    if (!bp.pinout.empty() && totals.routes < bp.pinout.size()) {
+        notes.insert(notes.begin() + 1,
+                     "INCOMPLETE: the pin source lists few alternate functions for this part; use the "
+                     "datasheet pin-multiplexing table.");
+    }
+    draw_table_footer(svg, bp, sheet, "HOW TO READ", notes);
     return svg.finish();
 }
 

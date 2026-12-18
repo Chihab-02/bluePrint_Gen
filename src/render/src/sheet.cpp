@@ -100,9 +100,12 @@ void draw_header(Svg& svg, const Blueprint& bp, std::string_view kicker) {
     svg.text(97, 98, "ENGINEERING BLUEPRINT  //  " + std::string(kicker), "t-kicker");
     svg.text(95, 145, upper(id.part_number), "t-hero");
 
-    std::string subtitle = upper(id.manufacturer);
-    if (!id.family.empty()) subtitle += "  ·  " + upper(id.family);
-    subtitle += "  ·  " + upper(std::string(to_string(id.type)));
+    std::string subtitle;
+    for (const std::string& part : {upper(id.manufacturer), upper(id.family), upper(std::string(to_string(id.type)))}) {
+        if (part.empty()) continue;
+        if (!subtitle.empty()) subtitle += "  ·  ";
+        subtitle += part;
+    }
     svg.text(97, 163, subtitle, "t-sub");
 }
 

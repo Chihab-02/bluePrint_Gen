@@ -81,6 +81,7 @@ struct Pin {
     std::vector<std::string> functions;   // [0] = function after reset, then alternates
     std::string source_id;
     PinKind kind = PinKind::Unknown;
+    std::optional<std::string> pad{};     // ball / pad label when there is no plain number ("A8")
 };
 
 struct Tooling {

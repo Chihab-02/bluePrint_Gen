@@ -100,7 +100,7 @@ void write_pinout(std::ostringstream& out, const std::vector<Pin>& pinout) {
         << "| Pin # | Name | Functions | Source |\n"
         << "|-------|------|-----------|--------|\n";
     for (const Pin& pin : pinout) {
-        out << "| " << (pin.number ? std::to_string(*pin.number) : "-")
+        out << "| " << (pin.number ? std::to_string(*pin.number) : pin.pad.value_or("-"))
             << " | " << cell(pin.name)
             << " | " << cell(join(pin.functions))
             << " | [" << pin.source_id << "] |\n";

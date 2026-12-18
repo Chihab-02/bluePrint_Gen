@@ -54,7 +54,8 @@ const Spec* find_spec(const Blueprint& bp, std::string_view name) {
 
 // Identification rows (from distributors), not technical specifications.
 bool is_descriptive_spec(const Spec& spec) {
-    return spec.name == "Description" || spec.name == "Category" || spec.name == "Lifecycle";
+    return spec.name == "Description" || spec.name == "Summary" || spec.name == "Category" ||
+           spec.name == "Lifecycle";
 }
 
 std::string spec_text(const Spec& spec) {
@@ -102,7 +103,7 @@ void draw_pinout_view(Svg& svg, const Blueprint& bp) {
 
     std::map<int, const Pin*> known;
     for (const Pin& pin : bp.pinout) {
-        if (pin.number) known[*pin.number] = &pin;
+        if (pin.number && *pin.number >= 1 && *pin.number <= pkg.pin_count) known[*pin.number] = &pin;
     }
 
     const int per_side = pkg.pin_count / 4;
@@ -116,8 +117,12 @@ void draw_pinout_view(Svg& svg, const Blueprint& bp) {
 
     // Legend.
     const double legend_y = bottom - 48;
-    svg.text(left, legend_y, std::format("{} OF {} PINS SOURCED", known.size(), pkg.pin_count),
-             "t-small t-accent");
+    // Pins numbered beyond the package count (e.g. an exposed pad) are not drawn.
+    const auto extra = std::count_if(bp.pinout.begin(), bp.pinout.end(),
+                                     [&](const Pin& p) { return p.number && *p.number > pkg.pin_count; });
+    std::string sourced_text = std::format("{} OF {} PINS SOURCED", known.size(), pkg.pin_count);
+    if (extra > 0) sourced_text += std::format("  (+{} EXTRA, E.G. EXPOSED PAD)", extra);
+    svg.text(left, legend_y, sourced_text, "t-small t-accent");
     svg.rect(left, legend_y + 10, 16, 6, "pin");
     svg.text(left + 22, legend_y + 16, "I/O", "t-tiny");
     svg.rect(left + 50, legend_y + 10, 16, 6, "pin-power");
@@ -406,7 +411,7 @@ void draw_coverage(Svg& svg, const Blueprint& bp) {
         std::count_if(bp.specs.begin(), bp.specs.end(), [](const Spec& s) { return !is_descriptive_spec(s); }));
 
     struct Row { std::string_view name; double ratio; std::string value; };
-    const double pins = pkg.pin_count > 0 ? static_cast<double>(bp.pinout.size()) / pkg.pin_count : 0.0;
+    const double pins = pkg.pin_count > 0 ? std::min(1.0, static_cast<double>(bp.pinout.size()) / pkg.pin_count) : 0.0;
     const double docs = bp.documents.empty() ? 0.0 : static_cast<double>(verified) / static_cast<double>(bp.documents.size());
     const std::vector<Row> rows = {
         {"IDENTITY",          id_fields / 7.0, std::format("{}/7", id_fields)},

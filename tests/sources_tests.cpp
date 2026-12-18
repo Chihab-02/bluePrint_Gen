@@ -1,6 +1,7 @@
 #include <optional>
 #include <string>
 
+#include "blueprint/sources/kicad.hpp"
 #include "blueprint/sources/mouser.hpp"
 #include "blueprint/sources/st_pin_data.hpp"
 #include "test_support.hpp"
@@ -223,6 +224,164 @@ void test_mouser_apply() {
     }
 }
 
+constexpr std::string_view kParentSymbol = R"kc((kicad_symbol_lib
+	(version 20251024)
+	(symbol "ATmega48PV-10P"
+		(property "Reference" "U" (at 0 0 0))
+		(property "Footprint" "Package_DIP:DIP-28_W7.62mm" (at 0 0 0))
+		(property "Datasheet" "http://example.invalid/atmega48.pdf" (at 0 0 0))
+		(property "Description" "parent description" (at 0 0 0))
+		(symbol "ATmega48PV-10P_0_1" (rectangle (start -12.7 -35.56) (end 12.7 35.56)))
+		(symbol "ATmega48PV-10P_1_1"
+			(pin bidirectional line (at 15.24 30.48 180) (length 2.54)
+				(name "~{RESET}/PC6" (effects (font (size 1.27 1.27))))
+				(number "1" (effects (font (size 1.27 1.27)))))
+			(pin bidirectional line (name "XTAL1/PB6") (number "9")
+				(alternate "PCINT6" bidirectional line))
+			(pin power_in line (name "VCC") (number "7"))
+			(pin power_in line (name "GND") (number "8"))
+			(pin power_in line (name "GND") (number "8"))
+			(pin passive line (name "AREF") (number "21")))
+		(symbol "ATmega48PV-10P_1_2"
+			(pin bidirectional line (name "DEMORGAN") (number "99")))))
+)kc";
+
+constexpr std::string_view kChildSymbol = R"kc((kicad_symbol_lib
+	(symbol "ATmega328P-P"
+		(extends "ATmega48PV-10P")
+		(property "Value" "ATmega328P-P" (at 0 0 0))
+		(property "Description" "20MHz, 32kB Flash, 2kB SRAM, DIP-28" (at 0 0 0))))
+)kc";
+
+void test_kicad_parse_and_resolve() {
+    const auto parent = bp::sources::parse_kicad_symbol(kParentSymbol);
+    const auto child = bp::sources::parse_kicad_symbol(kChildSymbol);
+    check(parent && child, "symbol files parse");
+    if (!parent || !child) return;
+    check(parent->name == "ATmega48PV-10P" && parent->extends.empty(), "parent name");
+    check(parent->pins.size() == 6, "pins of unit 1 collected, De Morgan body style skipped");
+    check(parent->pins[1].alternates.size() == 1 && parent->pins[1].alternates[0] == "PCINT6", "alternates");
+    check(parent->properties.at("Footprint") == "Package_DIP:DIP-28_W7.62mm", "properties");
+    check(child->extends == "ATmega48PV-10P" && child->pins.empty(), "child extends parent");
+
+    const auto lookup = [&](std::string_view name) -> const bp::sources::KicadSymbol* {
+        return name == parent->name ? &*parent : nullptr;
+    };
+    const auto resolved = bp::sources::resolve_symbol(*child, lookup);
+    check(resolved && resolved->name == "ATmega328P-P", "resolved keeps child name");
+    check(resolved && resolved->pins.size() == 6, "resolved takes parent pins");
+    check(resolved && resolved->properties.at("Description") == "20MHz, 32kB Flash, 2kB SRAM, DIP-28",
+          "child property overrides parent");
+    check(resolved && resolved->properties.at("Datasheet") == "http://example.invalid/atmega48.pdf",
+          "parent property inherited");
+
+    const auto missing = bp::sources::resolve_symbol(*child, [](std::string_view) { return nullptr; });
+    check(!missing && contains(missing.error().message, "ATmega48PV-10P"), "missing parent reported");
+    bp::sources::KicadSymbol loop{.name = "A", .extends = "A", .properties = {}, .pins = {}};
+    check(!bp::sources::resolve_symbol(loop, [&](std::string_view) { return &loop; }), "cyclic extends rejected");
+
+    check(!bp::sources::parse_kicad_symbol("(not_a_library)"), "wrong root rejected");
+    check(!bp::sources::parse_kicad_symbol("(kicad_symbol_lib (version 1))"), "file without symbol rejected");
+    check(!bp::sources::parse_kicad_symbol("(kicad_symbol_lib (symbol"), "malformed file rejected");
+}
+
+void test_kicad_match() {
+    const std::vector<std::string> index = {
+        "MCU_Microchip_ATmega.kicad_symdir/ATmega328P-A.kicad_sym",
+        "MCU_Microchip_ATmega.kicad_symdir/ATmega328P-M.kicad_sym",
+        "MCU_Microchip_ATmega.kicad_symdir/ATmega328P-MM.kicad_sym",
+        "MCU_Microchip_ATmega.kicad_symdir/ATmega328P-P.kicad_sym",
+        "MCU_Nordic.kicad_symdir/nRF52840.kicad_sym",
+        "MCU_ST_STM32F1.kicad_symdir/STM32F103C8Tx.kicad_sym",
+        "RF_Module.kicad_symdir/ESP32-S3-WROOM-1.kicad_sym",
+        "RF_Module.kicad_symdir/ESP32-S3-WROOM-1U.kicad_sym",
+        "Interface_USB.kicad_symdir/CH340G.kicad_sym",
+        "Lib_A.kicad_symdir/DUP1.kicad_sym",
+        "Lib_B.kicad_symdir/DUP1.kicad_sym",
+    };
+    using Kind = bp::sources::SymbolMatch::Kind;
+    auto m = bp::sources::match_symbol(index, "nrf52840");
+    check(m.kind == Kind::Exact && m.path == "MCU_Nordic.kicad_symdir/nRF52840.kicad_sym", "exact, case-insensitive");
+    m = bp::sources::match_symbol(index, "STM32F103C8T6");
+    check(m.kind == Kind::Wildcard && bp::sources::symbol_of(m.path) == "STM32F103C8Tx", "lowercase x wildcard");
+    m = bp::sources::match_symbol(index, "ATMEGA328P-PU");
+    check(m.kind == Kind::Prefix && bp::sources::symbol_of(m.path) == "ATmega328P-P", "ordering suffix via prefix");
+    m = bp::sources::match_symbol(index, "ATMEGA328P-MMH");
+    check(m.kind == Kind::Prefix && bp::sources::symbol_of(m.path) == "ATmega328P-MM", "longest prefix wins");
+    m = bp::sources::match_symbol(index, "ESP32-S3-WROOM-1-N8");
+    check(m.kind == Kind::Prefix && bp::sources::symbol_of(m.path) == "ESP32-S3-WROOM-1", "module flash variant");
+    m = bp::sources::match_symbol(index, "ESP32-S3-WROOM-1U");
+    check(m.kind == Kind::Exact && bp::sources::symbol_of(m.path) == "ESP32-S3-WROOM-1U", "exact beats prefix");
+
+    m = bp::sources::match_symbol(index, "nRF52840-QIAA-R");
+    check(m.kind == Kind::None && m.candidates.size() == 1 && m.candidates[0] == "MCU_Nordic/nRF52840",
+          "long remainder not guessed; family suggested");
+    m = bp::sources::match_symbol(index, "ATMEGA328P");
+    check(m.kind == Kind::None && m.candidates.size() == 4, "package variants listed, none chosen");
+    m = bp::sources::match_symbol(index, "DUP1");
+    check(m.kind == Kind::Ambiguous && m.candidates.size() == 2, "same name in two libraries is ambiguous");
+    check(bp::sources::match_symbol(index, "").kind == Kind::None, "empty query");
+    check(bp::sources::match_symbol({}, "X").kind == Kind::None, "empty index");
+    check(bp::sources::match_symbol(index, "CH340").kind == Kind::None, "shorter query is not a match");
+
+    check(bp::sources::library_of("MCU_Nordic.kicad_symdir/nRF52840.kicad_sym") == "MCU_Nordic", "library_of");
+    check(bp::sources::symbol_of("MCU_Nordic.kicad_symdir/nRF52840.kicad_sym") == "nRF52840", "symbol_of");
+}
+
+void test_kicad_footprint() {
+    using bp::sources::package_from_footprint;
+    check(package_from_footprint("Package_DIP:DIP-28_W7.62mm") == "DIP28", "DIP");
+    check(package_from_footprint("Package_QFP:LQFP-48_7x7mm_P0.5mm") == "LQFP48", "LQFP");
+    check(package_from_footprint("Package_DFN_QFN:QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm") == "QFN56", "QFN with EP");
+    check(package_from_footprint("Package_DFN_QFN:Nordic_AQFN-73-1EP_7x7mm_P0.5mm") == "AQFN73", "vendor prefix");
+    check(package_from_footprint("Package_SO:SOIC-16_3.9x9.9mm_P1.27mm") == "SOIC16", "SOIC");
+    check(!package_from_footprint("RF_Module:ESP32-S3-WROOM-1"), "module footprint has no package code");
+    check(!package_from_footprint(""), "empty footprint");
+}
+
+void test_kicad_apply() {
+    const auto parent = bp::sources::parse_kicad_symbol(kParentSymbol);
+    if (!parent) return;
+    bp::sources::KicadSymbol symbol = *parent;
+    symbol.pins.push_back({.number = "A8", .name = "AIN7/P0.31", .type = "bidirectional", .alternates = {}});
+    symbol.pins.push_back({.number = "B1", .name = "DEC1", .type = "passive", .alternates = {}});
+    symbol.pins.push_back({.number = "C3", .name = "AIN0/{slash}CS", .type = "input", .alternates = {}});
+
+    bp::Blueprint bp;
+    bp::sources::apply_kicad_symbol(bp, symbol, "MCU_Microchip_ATmega", "https://example.invalid/sym", "2026-12-18",
+                                    true);
+    check(bp.sources.size() == 1 && bp.sources[0].url == "https://example.invalid/sym", "source recorded");
+    check(bp.pinout.size() == 8, "duplicate pin numbers merged");
+    const auto find_pin = [&](std::string_view name) -> const bp::Pin* {
+        for (const auto& p : bp.pinout) {
+            if (p.name == name) return &p;
+        }
+        return nullptr;
+    };
+    const auto* reset = find_pin("PC6");
+    check(reset && reset->number == 1 && reset->kind == bp::PinKind::Control, "GPIO name chosen, reset is control");
+    check(reset && reset->functions.size() == 2 && reset->functions[1] == "nRESET", "overbar becomes n-prefix");
+    const auto* xtal = find_pin("PB6");
+    check(xtal && xtal->functions == std::vector<std::string>{"PB6", "XTAL1", "PCINT6"}, "functions and alternates");
+    check(find_pin("VCC") && find_pin("VCC")->kind == bp::PinKind::Power, "power_in is power");
+    check(find_pin("AREF") && find_pin("AREF")->kind == bp::PinKind::Other, "passive non-power is other");
+    const auto* ain = find_pin("P0.31");
+    check(ain && !ain->number && ain->pad == "A8" && ain->kind == bp::PinKind::Io, "pad label kept for ball numbers");
+    check(find_pin("DEC1") && find_pin("DEC1")->kind == bp::PinKind::Power, "power by name for passive pins");
+    check(find_pin("AIN0") && find_pin("AIN0")->functions.back() == "/CS", "{slash} unescaped");
+    check(bp.identity.package == "DIP28" && bp.identity.type == bp::DeviceType::Mcu, "package and type");
+    check(bp.documents.size() == 1 && !bp.documents[0].verified, "datasheet added, unverified");
+    check(bp.confidence == bp::Confidence::Medium, "exact match raises confidence");
+
+    bp::Blueprint st;
+    st.pinout.push_back({.name = "PA0", .number = 1, .functions = {"PA0"}, .source_id = "s1",
+                         .kind = bp::PinKind::Io});
+    st.identity.package = "LQFP48";
+    bp::sources::apply_kicad_symbol(st, symbol, "MCU_Microchip_ATmega", "u", "d", false);
+    check(st.pinout.size() == 1 && st.identity.package == "LQFP48", "existing pinout and package kept");
+    check(st.confidence == bp::Confidence::Low, "prefix match does not raise confidence");
+}
+
 }  // namespace
 
 int main() {
@@ -232,5 +391,9 @@ int main() {
     test_mouser_errors();
     test_mouser_select();
     test_mouser_apply();
+    test_kicad_parse_and_resolve();
+    test_kicad_match();
+    test_kicad_footprint();
+    test_kicad_apply();
     return bp::test::report();
 }
