@@ -1,5 +1,6 @@
 #include "blueprint/sources/mouser.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -85,6 +86,21 @@ const MouserPart* select_part(const std::vector<MouserPart>& parts, std::string_
         if (lower(part.manufacturer_part_number) == wanted) return &part;
     }
     return nullptr;
+}
+
+std::vector<const MouserPart*> family_versions(const std::vector<MouserPart>& parts, std::string_view part_number) {
+    std::vector<const MouserPart*> versions;
+    const std::string family = lower(part_number);
+    if (family.empty()) return versions;
+    std::vector<std::string> seen;
+    for (const MouserPart& part : parts) {
+        const std::string mpn = lower(part.manufacturer_part_number);
+        if (mpn.size() <= family.size() || !mpn.starts_with(family)) continue;
+        if (std::find(seen.begin(), seen.end(), mpn) != seen.end()) continue;  // other packaging, same part
+        seen.push_back(mpn);
+        versions.push_back(&part);
+    }
+    return versions;
 }
 
 void apply_mouser_part(Blueprint& bp, const MouserPart& part, std::string_view retrieved_at) {

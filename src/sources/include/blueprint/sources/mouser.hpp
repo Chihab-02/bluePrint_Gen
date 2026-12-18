@@ -31,6 +31,12 @@ Result<std::vector<MouserPart>> parse_search_response(std::string_view json_body
 // parts (e.g. a dev kit for a chip name), so nothing looser is accepted.
 const MouserPart* select_part(const std::vector<MouserPart>& parts, std::string_view part_number);
 
+// The orderable versions of a family name: results whose manufacturer part
+// number starts with `part_number` (case-insensitive) and is longer, e.g.
+// "nRF52840" -> "NRF52840-QIAA-R7", "nRF52840-DK". One entry per part number,
+// in Mouser's order.
+std::vector<const MouserPart*> family_versions(const std::vector<MouserPart>& parts, std::string_view part_number);
+
 // Merges distributor data into a Blueprint as a new Source (the public product
 // page). Fills identity fields that are still empty, adds Description /
 // Category / Lifecycle spec rows, a note for NRND / obsolete / end-of-life

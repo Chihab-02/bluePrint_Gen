@@ -159,6 +159,25 @@ void test_mouser_select() {
     check(bp::sources::select_part(parts, "") == nullptr, "empty query gives nullptr");
 }
 
+void test_mouser_family_versions() {
+    const std::vector<bp::sources::MouserPart> parts = {
+        mouser_part("nRF52840-PDK", "Bluetooth Development Tools"),
+        mouser_part("NRF52840-QIAA-R7", "RF System on a Chip - SoC"),
+        mouser_part("NRF52840-QIAA-R7", "RF System on a Chip - SoC"),  // other packaging
+        mouser_part("nRF52840-CKAA-R", "RF System on a Chip - SoC"),
+        mouser_part("nRF52833-QIAA-R", "RF System on a Chip - SoC"),
+        mouser_part("nRF52840", "RF System on a Chip - SoC"),
+    };
+    const auto versions = bp::sources::family_versions(parts, "nrf52840");
+    check(versions.size() == 3, "versions start with the family name, duplicates merged");
+    check(versions.size() == 3 && versions[0]->manufacturer_part_number == "nRF52840-PDK" &&
+              versions[1]->manufacturer_part_number == "NRF52840-QIAA-R7" &&
+              versions[2]->manufacturer_part_number == "nRF52840-CKAA-R",
+          "Mouser order kept; other families and the bare name excluded");
+    check(bp::sources::family_versions(parts, "").empty(), "empty family gives no versions");
+    check(bp::sources::family_versions(parts, "STM32").empty(), "unrelated family gives no versions");
+}
+
 void test_mouser_apply() {
     bp::Blueprint bp;
     bp.identity.part_number = "nrf52840-qiaa-r";
@@ -390,6 +409,7 @@ int main() {
     test_mouser_success();
     test_mouser_errors();
     test_mouser_select();
+    test_mouser_family_versions();
     test_mouser_apply();
     test_kicad_parse_and_resolve();
     test_kicad_match();

@@ -1,4 +1,6 @@
+#include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +18,12 @@
 #include "blueprint/sources/mouser.hpp"
 #include "blueprint/sources/st_pin_data.hpp"
 #include "blueprint/version.hpp"
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -82,6 +90,89 @@ void add_kicad_pins(bp::Blueprint& blueprint, std::string_view query, bool offli
               << symbol->pins.size() << " pins" << (exact ? "" : ", matched by prefix") << ")\n";
 }
 
+bool interactive_terminal() {
+#ifdef _WIN32
+    return _isatty(_fileno(stdin)) != 0 && _isatty(_fileno(stderr)) != 0;
+#else
+    return isatty(fileno(stdin)) != 0 && isatty(fileno(stderr)) != 0;
+#endif
+}
+
+// Lists the versions and, in an interactive terminal, lets the user pick one.
+// Returns nullptr when nothing was picked.
+const bp::sources::MouserPart* choose_version(std::string_view family,
+                                              const std::vector<const bp::sources::MouserPart*>& versions) {
+    constexpr std::size_t kMaxListed = 20;
+    const std::size_t listed = std::min(versions.size(), kMaxListed);
+    std::cerr << "Mouser: " << family << " is a family name; Mouser lists " << versions.size()
+              << " orderable version" << (versions.size() == 1 ? "" : "s") << ":\n";
+    for (std::size_t k = 0; k < listed; ++k) {
+        const auto& part = *versions[k];
+        std::cerr << std::format("  {:>2}) {:<24} {}\n", k + 1, part.manufacturer_part_number,
+                                 part.category.empty() ? part.description : part.category);
+    }
+    if (versions.size() > listed) std::cerr << "      ... " << versions.size() - listed << " more\n";
+
+    if (!interactive_terminal()) {
+        std::cerr << "Mouser: not merged; run again with one of these part numbers.\n";
+        return nullptr;
+    }
+    std::cerr << "Which one? [1-" << listed << ", Enter = skip]: " << std::flush;
+    std::string line;
+    if (!std::getline(std::cin, line) || line.empty()) return nullptr;
+    std::size_t choice = 0;
+    const auto [end, ec] = std::from_chars(line.data(), line.data() + line.size(), choice);
+    if (ec != std::errc{} || end != line.data() + line.size() || choice < 1 || choice > listed) {
+        std::cerr << "Mouser: '" << line << "' is not in the list; not merged.\n";
+        return nullptr;
+    }
+    return versions[choice - 1];
+}
+
+// Merges Mouser data. Returns the part number of a version the user picked
+// from a family name, or an empty string.
+std::string add_mouser_data(bp::Blueprint& blueprint, std::string_view query, bool offline) {
+    if (offline) {
+        std::cerr << "note: offline mode; using cached data only\n";
+        return {};
+    }
+    const auto api_key = bp::read_setting("MOUSER_API_KEY");
+    if (!api_key) {
+        std::cerr << "note: MOUSER_API_KEY not set; skipping distributor lookup\n";
+        return {};
+    }
+    const bp::net::HttpClient http(bp::net::HttpOptions{.max_redirects = 0});
+    const bp::sources::MouserClient mouser(*api_key, http);
+    const auto parts = mouser.search(query);
+    if (!parts) {
+        std::cerr << "warning: " << parts.error().message << '\n';
+        return {};
+    }
+    if (const auto* part = bp::sources::select_part(*parts, query)) {
+        bp::sources::apply_mouser_part(blueprint, *part, today());
+        std::cerr << "Mouser: " << part->manufacturer_part_number << " (" << part->manufacturer << ")\n";
+        return {};
+    }
+    if (parts->empty()) {
+        std::cerr << "Mouser: no results for " << query << '\n';
+        return {};
+    }
+    if (const auto versions = bp::sources::family_versions(*parts, query); !versions.empty()) {
+        const auto* picked = choose_version(query, versions);
+        if (picked == nullptr) return {};
+        blueprint.identity.part_number = picked->manufacturer_part_number;
+        bp::sources::apply_mouser_part(blueprint, *picked, today());
+        std::cerr << "Mouser: " << picked->manufacturer_part_number << " (" << picked->manufacturer << ")\n";
+        return picked->manufacturer_part_number;
+    }
+    std::cerr << "Mouser: no exact match for " << query << "; not merged. Related:";
+    for (std::size_t k = 0; k < parts->size() && k < 5; ++k) {
+        std::cerr << ' ' << (*parts)[k].manufacturer_part_number;
+    }
+    std::cerr << (parts->size() > 5 ? " ...\n" : "\n");
+    return {};
+}
+
 // Built-in sample data (if it matches) enriched with structured sources.
 bp::Blueprint build_blueprint(std::string_view query) {
     const bool offline = offline_mode();
@@ -105,32 +196,22 @@ bp::Blueprint build_blueprint(std::string_view query) {
     }
 
     // Distributor data for any part; skipped (not an error) without an API key.
-    if (offline) {
-        std::cerr << "note: offline mode; using cached data only\n";
-    } else if (const auto api_key = bp::read_setting("MOUSER_API_KEY")) {
-        const bp::net::HttpClient http(bp::net::HttpOptions{.max_redirects = 0});
-        const bp::sources::MouserClient mouser(*api_key, http);
-        const auto parts = mouser.search(query);
-        if (!parts) {
-            std::cerr << "warning: " << parts.error().message << '\n';
-        } else if (const auto* part = bp::sources::select_part(*parts, query)) {
-            bp::sources::apply_mouser_part(blueprint, *part, today());
-            std::cerr << "Mouser: " << part->manufacturer_part_number << " (" << part->manufacturer << ")\n";
-        } else if (parts->empty()) {
-            std::cerr << "Mouser: no results for " << query << '\n';
-        } else {
-            std::cerr << "Mouser: no exact match for " << query << "; not merged. Candidates:";
-            for (std::size_t k = 0; k < parts->size() && k < 5; ++k) {
-                std::cerr << ' ' << (*parts)[k].manufacturer_part_number;
-            }
-            std::cerr << (parts->size() > 5 ? " ...\n" : "\n");
-        }
-    } else {
-        std::cerr << "note: MOUSER_API_KEY not set; skipping distributor lookup\n";
-    }
+    const std::string chosen = add_mouser_data(blueprint, query, offline);
 
     // Generic pin source for parts without a vendor pin database.
-    if (blueprint.pinout.empty()) add_kicad_pins(blueprint, query, offline);
+    if (blueprint.pinout.empty()) {
+        add_kicad_pins(blueprint, query, offline);
+        // The symbol is drawn for the family name; the chosen version may come in another package.
+        if (!chosen.empty() && !blueprint.pinout.empty() && blueprint.sources.size() >= 2) {
+            blueprint.gotchas.push_back(bp::Gotcha{
+                .text = std::format("Pinout is from the generic {} symbol{}. Check in the datasheet that {} "
+                                    "uses this package.",
+                                    query,
+                                    blueprint.identity.package ? " (" + *blueprint.identity.package + ")" : "",
+                                    chosen),
+                .source_id = blueprint.sources.back().id});
+        }
+    }
     return blueprint;
 }
 
