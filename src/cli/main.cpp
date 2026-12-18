@@ -89,15 +89,10 @@ int run_mouser(std::string_view part_number) {
         return EXIT_FAILURE;
     }
 
-    const bp::net::HttpClient http;
+    const bp::net::HttpClient http(bp::net::HttpOptions{.max_redirects = 0});
     const bp::sources::MouserClient mouser(*api_key, http);
 
-    const auto json = mouser.search_part_number(part_number);
-    if (!json) {
-        std::cerr << "error: " << json.error().message << '\n';
-        return EXIT_FAILURE;
-    }
-    const auto parts = bp::sources::parse_search_response(*json);
+    const auto parts = mouser.search(part_number);
     if (!parts) {
         std::cerr << "error: " << parts.error().message << '\n';
         return EXIT_FAILURE;

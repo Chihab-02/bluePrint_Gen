@@ -27,12 +27,18 @@ Result<std::vector<MouserPart>> parse_search_response(std::string_view json_body
 
 // Client for the Mouser Search API (v1).
 // Free tier: 30 calls/min, 1000 calls/day, 50 results/call.
+// The API only accepts the key as a query parameter, so every error message
+// leaving this class has the key removed, and redirects are treated as errors
+// (construct the HttpClient with max_redirects = 0).
 class MouserClient {
 public:
     MouserClient(std::string api_key, const net::HttpClient& http);
 
     // Exact part-number search. Returns the raw JSON response body.
     Result<std::string> search_part_number(std::string_view part_number) const;
+
+    // search_part_number + parse_search_response.
+    Result<std::vector<MouserPart>> search(std::string_view part_number) const;
 
 private:
     std::string api_key_;

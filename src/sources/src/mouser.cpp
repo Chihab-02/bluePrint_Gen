@@ -78,18 +78,29 @@ MouserClient::MouserClient(std::string api_key, const net::HttpClient& http)
     : api_key_(std::move(api_key)), http_(http) {}
 
 Result<std::string> MouserClient::search_part_number(std::string_view part_number) const {
-    const std::string url = std::string(kPartNumberEndpoint) + "?apiKey=" + api_key_;
+    const std::string url = std::string(kPartNumberEndpoint) + "?apiKey=" + net::url_encode(api_key_);
     const std::string body =
         R"({"SearchByPartRequest":{"mouserPartNumber":")" + json_escape(part_number) +
         R"(","partSearchOptions":"Exact"}})";
 
     auto response = http_.post_json(url, body);
-    if (!response) return std::unexpected(response.error());
+    if (!response) return fail(net::redact_secret(response.error().message, api_key_));
 
     if (response->status != 200) {
         return fail("Mouser API returned HTTP " + std::to_string(response->status));
     }
+    if (response->final_url != net::redact_url(url)) {
+        return fail("Mouser API response came from an unexpected URL: " + response->final_url);
+    }
     return std::move(response->body);
+}
+
+Result<std::vector<MouserPart>> MouserClient::search(std::string_view part_number) const {
+    auto body = search_part_number(part_number);
+    if (!body) return std::unexpected(body.error());
+    auto parts = parse_search_response(*body);
+    if (!parts) return fail(net::redact_secret(parts.error().message, api_key_));
+    return parts;
 }
 
 }  // namespace bp::sources

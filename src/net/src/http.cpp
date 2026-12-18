@@ -2,6 +2,7 @@
 
 #include <curl/curl.h>
 
+#include <algorithm>
 #include <memory>
 #include <new>
 
@@ -73,7 +74,7 @@ Result<HttpResponse> HttpClient::perform(const std::string& url,
     curl_easy_setopt(h, CURLOPT_USERAGENT, agent.c_str());
     curl_easy_setopt(h, CURLOPT_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(h, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
-    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, options_.max_redirects > 0 ? 1L : 0L);
     curl_easy_setopt(h, CURLOPT_MAXREDIRS, options_.max_redirects);
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT, static_cast<long>(options_.connect_timeout.count()));
     curl_easy_setopt(h, CURLOPT_TIMEOUT, static_cast<long>(options_.total_timeout.count()));
@@ -94,7 +95,11 @@ Result<HttpResponse> HttpClient::perform(const std::string& url,
 
     const CURLcode rc = curl_easy_perform(h);
     if (rc != CURLE_OK) {
-        const std::string detail = error_buffer[0] != '\0' ? error_buffer : curl_easy_strerror(rc);
+        std::string detail = error_buffer[0] != '\0' ? error_buffer : curl_easy_strerror(rc);
+        // libcurl messages may quote the URL; never let the query string through.
+        if (const auto q = url.find('?'); q != std::string::npos && q + 1 < url.size()) {
+            detail = redact_secret(detail, std::string_view(url).substr(q + 1));
+        }
         return fail("HTTP request to " + redact_url(url) + " failed: " + detail);
     }
 
@@ -106,15 +111,79 @@ Result<HttpResponse> HttpClient::perform(const std::string& url,
 
     const char* effective_url = nullptr;
     curl_easy_getinfo(h, CURLINFO_EFFECTIVE_URL, &effective_url);
-    response.final_url = redact_url(effective_url != nullptr ? effective_url : url);
+    response.final_url = redact_url(effective_url != nullptr ? std::string_view(effective_url) : std::string_view(url));
 
     return response;
 }
 
-std::string redact_url(const std::string& url) {
-    const auto query = url.find('?');
-    if (query == std::string::npos) return url;
-    return url.substr(0, query) + "?<redacted>";
+namespace {
+
+char lower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+std::size_t find_ci(std::string_view text, std::string_view needle, std::size_t from) {
+    if (needle.empty() || text.size() < needle.size()) return std::string_view::npos;
+    for (std::size_t i = from; i + needle.size() <= text.size(); ++i) {
+        bool match = true;
+        for (std::size_t j = 0; j < needle.size() && match; ++j) {
+            match = lower(text[i + j]) == lower(needle[j]);
+        }
+        if (match) return i;
+    }
+    return std::string_view::npos;
+}
+
+}  // namespace
+
+std::string redact_url(std::string_view url) {
+    const auto scheme = url.find("://");
+    const std::size_t authority = scheme == std::string_view::npos ? 0 : scheme + 3;
+
+    std::size_t cut = url.find_first_of("?#", authority);
+    for (const std::string_view encoded : {"%3f", "%23", "%253f", "%2523"}) {
+        cut = std::min(cut, find_ci(url, encoded, authority));
+    }
+
+    std::string head(url.substr(0, cut));
+    const std::size_t authority_end = std::min(head.find('/', authority), head.size());
+    if (const auto at = head.rfind('@', authority_end);
+        at != std::string::npos && at >= authority && at < authority_end) {
+        head.replace(authority, at - authority, "<redacted>");
+    }
+    if (cut != std::string_view::npos) head += "?<redacted>";
+    return head;
+}
+
+std::string redact_secret(std::string_view text, std::string_view secret) {
+    std::string out(text);
+    if (secret.empty()) return out;
+    const std::string encoded = url_encode(secret);
+    for (const std::string_view needle : {secret, std::string_view(encoded)}) {
+        std::size_t pos = 0;
+        while ((pos = find_ci(out, needle, pos)) != std::string::npos) {
+            out.replace(pos, needle.size(), "<redacted>");
+            pos += 10;
+        }
+    }
+    return out;
+}
+
+std::string url_encode(std::string_view text) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        const bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                                (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~';
+        if (unreserved) {
+            out += c;
+        } else {
+            out += '%';
+            out += kHex[byte >> 4];
+            out += kHex[byte & 0x0F];
+        }
+    }
+    return out;
 }
 
 }  // namespace bp::net

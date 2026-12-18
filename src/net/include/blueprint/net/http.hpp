@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <string>
+#include <string_view>
 
 #include "blueprint/result.hpp"
 
@@ -27,7 +28,7 @@ struct HttpResponse {
 struct HttpOptions {
     std::chrono::seconds connect_timeout{10};
     std::chrono::seconds total_timeout{30};
-    long                 max_redirects = 5;
+    long                 max_redirects = 5;   // 0: do not follow; a 3xx is returned as-is
 };
 
 class HttpClient {
@@ -43,7 +44,15 @@ private:
     HttpOptions options_;
 };
 
-// Strips the query string so URLs carrying secrets (e.g. ?apiKey=) are safe to log.
-std::string redact_url(const std::string& url);
+// Makes a URL safe to log: removes user:password@ credentials and everything
+// from the query or fragment onward, including percent-encoded ('%3F', '%23')
+// and double-encoded ('%253F', '%2523') separators.
+std::string redact_url(std::string_view url);
+
+// Replaces every occurrence of `secret`, raw or percent-encoded, in `text`.
+std::string redact_secret(std::string_view text, std::string_view secret);
+
+// Percent-encodes everything except RFC 3986 unreserved characters.
+std::string url_encode(std::string_view text);
 
 }  // namespace bp::net
