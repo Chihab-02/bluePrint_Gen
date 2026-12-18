@@ -96,8 +96,16 @@ void draw_pinout_view(Svg& svg, const Blueprint& bp) {
         svg.rect(left + 120, top + 80, right - left - 240, bottom - top - 160, "box-dash");
         svg.text((left + right) / 2, (top + bottom) / 2, "PACKAGE DRAWING NOT AVAILABLE",
                  "t-body", "middle");
-        svg.text((left + right) / 2, (top + bottom) / 2 + 20,
-                 "needs package type + pin count", "t-small", "middle");
+        const bool has_pads = std::any_of(bp.pinout.begin(), bp.pinout.end(),
+                                          [](const Pin& p) { return p.pad.has_value(); });
+        std::string reason = "needs package type + pin count";
+        if (has_pads) {
+            reason = "pins are ball / pad labels (grid package): see the pin table";
+        } else if (pkg.pin_count > 0) {
+            reason = std::format("no top-view template for {} packages yet", pkg.family);
+            if (!bp.pinout.empty()) reason += ": see the pin table";
+        }
+        svg.text((left + right) / 2, (top + bottom) / 2 + 20, reason, "t-small", "middle");
         return;
     }
 
@@ -218,7 +226,9 @@ void draw_pinout_view(Svg& svg, const Blueprint& bp) {
 
     // Body dimension: geometry is not in the data model yet, so the value is unknown.
     const double dim_y = bottom - 16;
-    svg.line(bx, by + body + pin_len + 4, bx, dim_y + 6, "dash");
+    // The left extension line is broken around the legend so it does not cross its text.
+    svg.line(bx, by + body + pin_len + 4, bx, legend_y - 14, "dash");
+    svg.line(bx, dim_y - 6, bx, dim_y + 6, "dash");
     svg.line(bx + body, by + body + pin_len + 4, bx + body, dim_y + 6, "dash");
     svg.line(bx, dim_y, bx + body, dim_y, "dim",
              R"svg(marker-start="url(#arrow)" marker-end="url(#arrow)")svg");
@@ -412,11 +422,17 @@ void draw_coverage(Svg& svg, const Blueprint& bp) {
 
     struct Row { std::string_view name; double ratio; std::string value; };
     const double pins = pkg.pin_count > 0 ? std::min(1.0, static_cast<double>(bp.pinout.size()) / pkg.pin_count) : 0.0;
+    // Pins beyond the package count (exposed pad) are shown as "+N", not as "57/56".
+    std::string pinout_value = std::format("{}/{}", bp.pinout.size(), pkg.pin_count);
+    if (pkg.pin_count > 0 && bp.pinout.size() > static_cast<std::size_t>(pkg.pin_count)) {
+        pinout_value = std::format("{}/{} +{}", pkg.pin_count, pkg.pin_count,
+                                   bp.pinout.size() - static_cast<std::size_t>(pkg.pin_count));
+    }
     const double docs = bp.documents.empty() ? 0.0 : static_cast<double>(verified) / static_cast<double>(bp.documents.size());
     const std::vector<Row> rows = {
         {"IDENTITY",          id_fields / 7.0, std::format("{}/7", id_fields)},
         {"KEY SPECS",         std::min(1.0, static_cast<double>(spec_count) / 8.0), std::format("{}/8", spec_count)},
-        {"PINOUT",            pins, std::format("{}/{}", bp.pinout.size(), pkg.pin_count)},
+        {"PINOUT",            pins, pinout_value},
         {"PACKAGE GEOMETRY",  0.0, "none"},
         {"DOCS VERIFIED",     docs, std::format("{}/{}", verified, bp.documents.size())},
         {"REFERENCE CIRCUIT", 0.0, "none"},
