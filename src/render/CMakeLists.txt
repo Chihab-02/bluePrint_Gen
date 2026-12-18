@@ -1,5 +1,9 @@
 add_library(bp_render STATIC
     src/markdown.cpp
+    src/peripheral_map.cpp
+    src/peripheral_sheet.cpp
+    src/pin_table.cpp
+    src/sheet.cpp
     src/svg.cpp)
 
 target_include_directories(bp_render PUBLIC include)

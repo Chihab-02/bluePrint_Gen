@@ -4,202 +4,22 @@
 #include <charconv>
 #include <format>
 #include <map>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "blueprint/version.hpp"
+#include "sheet.hpp"
 
 namespace bp::render {
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// Sheet geometry: A3 landscape at 4 px/mm.
-// ---------------------------------------------------------------------------
-constexpr double kSheetW = 1680.0;
-constexpr double kSheetH = 1188.0;
-constexpr double kOuter  = 40.0;   // outer border inset
-constexpr double kInner  = 70.0;   // inner border inset (zone band in between)
+using namespace detail;
 
-constexpr double kHeaderBottom = 172.0;
-constexpr double kSplitX       = 850.0;   // left column | right column
-constexpr double kLeftSplitY   = 870.0;   // pinout view | documents
-constexpr double kRightSplitY  = 975.0;   // notes | coverage + title block
-
-// Approximate glyph advance of the monospace font, as a fraction of font size.
-constexpr double kGlyph = 0.6;
-
-constexpr std::string_view kStyle = R"(
-  text { font-family: Consolas, 'DejaVu Sans Mono', 'Courier New', monospace; fill: #eaf3ff; }
-  .grid-minor { stroke: #ffffff; stroke-opacity: .055; stroke-width: 1; }
-  .grid-major { stroke: #ffffff; stroke-opacity: .12;  stroke-width: 1; }
-  .frame-outer { fill: none; stroke: #eaf3ff; stroke-width: 3; }
-  .frame-inner { fill: none; stroke: #eaf3ff; stroke-width: 1.2; }
-  .line  { fill: none; stroke: #eaf3ff; stroke-width: 1.4; }
-  .thin  { fill: none; stroke: #eaf3ff; stroke-width: .8; stroke-opacity: .7; }
-  .bus   { fill: none; stroke: #eaf3ff; stroke-width: 3.2; }
-  .dash  { fill: none; stroke: #eaf3ff; stroke-width: 1; stroke-dasharray: 6 4; stroke-opacity: .5; }
-  .dim   { fill: none; stroke: #8fd3ff; stroke-width: 1; stroke-dasharray: 6 4; }
-  .body  { fill: #0f3468; fill-opacity: .7; stroke: #eaf3ff; stroke-width: 2; }
-  .pin   { fill: #eaf3ff; fill-opacity: .92; stroke: #eaf3ff; stroke-width: .8; }
-  .pin-power { fill: #8fd3ff; fill-opacity: .55; stroke: #8fd3ff; stroke-width: .8; }
-  .pin-control { fill: #ffcf70; fill-opacity: .9; stroke: #ffcf70; stroke-width: .8; }
-  .pin-unknown { fill: none; stroke: #eaf3ff; stroke-width: .8; stroke-dasharray: 3 2; stroke-opacity: .45; }
-  .box   { fill: #ffffff; fill-opacity: .035; stroke: #eaf3ff; stroke-width: 1.2; }
-  .box-dash { fill: none; stroke: #eaf3ff; stroke-width: 1; stroke-dasharray: 6 4; stroke-opacity: .45; }
-  .dot   { fill: #eaf3ff; }
-  .bar-bg  { fill: #ffffff; fill-opacity: .08; }
-  .bar     { fill: #8fd3ff; fill-opacity: .9; }
-  .bar-low { fill: #ffcf70; fill-opacity: .9; }
-  .stamp   { fill: none; stroke: #ffcf70; stroke-width: 3; }
-  .t-hero  { font-size: 46px; letter-spacing: 6px; font-weight: bold; }
-  .t-kicker{ font-size: 12px; letter-spacing: 6px; fill: #8fd3ff; }
-  .t-sub   { font-size: 14px; letter-spacing: 3px; fill-opacity: .85; }
-  .t-h     { font-size: 14px; letter-spacing: 3px; font-weight: bold; }
-  .t-body  { font-size: 12.5px; }
-  .t-small { font-size: 10.5px; fill-opacity: .9; }
-  .t-tiny  { font-size: 8.5px; fill-opacity: .6; }
-  .t-zone  { font-size: 13px; fill-opacity: .75; }
-  .t-chip  { font-size: 15px; font-weight: bold; letter-spacing: 2px; }
-  .t-accent{ fill: #8fd3ff; }
-  .t-warn  { fill: #ffcf70; }
-  .t-stamp { fill: #ffcf70; font-size: 21px; letter-spacing: 5px; font-weight: bold; }
-  .t-stamp-small { fill: #ffcf70; font-size: 11px; letter-spacing: 3px; }
-)";
-
-// ---------------------------------------------------------------------------
-// Text helpers
-// ---------------------------------------------------------------------------
-std::string num(double v) { return std::format("{:.1f}", v); }
-
-std::string xml_escape(std::string_view text) {
-    std::string out;
-    out.reserve(text.size());
-    for (const char c : text) {
-        switch (c) {
-            case '&':  out += "&amp;";  break;
-            case '<':  out += "&lt;";   break;
-            case '>':  out += "&gt;";   break;
-            case '"':  out += "&quot;"; break;
-            default:   out += c;
-        }
-    }
-    return out;
-}
-
-std::string upper(std::string_view text) {
-    std::string out(text);
-    for (char& c : out) {
-        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-    }
-    return out;
-}
-
-std::size_t chars_fitting(double width_px, double font_px) {
-    if (width_px <= 0.0) return 0;
-    return static_cast<std::size_t>(width_px / (font_px * kGlyph));
-}
-
-// Shortens to max_chars bytes, never splitting a UTF-8 sequence.
-std::string fit(std::string text, std::size_t max_chars) {
-    if (text.size() <= max_chars || max_chars < 4) return text;
-    std::size_t cut = max_chars - 3;
-    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
-    text.resize(cut);
-    return text + "...";
-}
-
-// Greedy word wrap for monospace text.
-std::vector<std::string> wrap(std::string_view text, std::size_t width) {
-    std::vector<std::string> lines;
-    std::string current;
-    std::size_t start = 0;
-    while (start <= text.size()) {
-        std::size_t end = text.find(' ', start);
-        if (end == std::string_view::npos) end = text.size();
-        const std::string_view word = text.substr(start, end - start);
-        if (!word.empty()) {
-            if (!current.empty() && current.size() + 1 + word.size() > width) {
-                lines.push_back(current);
-                current.clear();
-            }
-            if (!current.empty()) current += ' ';
-            current += word;
-        }
-        start = end + 1;
-    }
-    if (!current.empty()) lines.push_back(current);
-    return lines;
-}
-
-std::string host_of(std::string_view url) {
-    const auto scheme = url.find("://");
-    std::string_view rest = scheme == std::string_view::npos ? url : url.substr(scheme + 3);
-    return std::string(rest.substr(0, rest.find('/')));
-}
-
-// ---------------------------------------------------------------------------
-// Minimal SVG writer
-// ---------------------------------------------------------------------------
-class Svg {
-public:
-    Svg() {
-        out_ << R"(<?xml version="1.0" encoding="UTF-8"?>)" << '\n'
-             << R"(<svg xmlns="http://www.w3.org/2000/svg" width=")" << num(kSheetW)
-             << R"(" height=")" << num(kSheetH) << R"(" viewBox="0 0 )" << num(kSheetW) << ' '
-             << num(kSheetH) << "\">\n"
-             << "<defs>\n"
-             << R"(<radialGradient id="paper" cx="50%" cy="45%" r="75%">)"
-             << R"(<stop offset="0%" stop-color="#2a63a8"/><stop offset="65%" stop-color="#1b4a87"/>)"
-             << R"(<stop offset="100%" stop-color="#0f2f5c"/></radialGradient>)" << '\n'
-             << R"(<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">)"
-             << R"(<path d="M0,0 L10,5 L0,10 z" fill="#8fd3ff"/></marker>)" << '\n'
-             << "<style>" << kStyle << "</style>\n"
-             << "</defs>\n";
-    }
-
-    void rect(double x, double y, double w, double h, std::string_view cls, double rx = 0.0) {
-        out_ << "<rect x=\"" << num(x) << "\" y=\"" << num(y) << "\" width=\"" << num(w)
-             << "\" height=\"" << num(h) << '"';
-        if (rx > 0.0) out_ << " rx=\"" << num(rx) << '"';
-        out_ << " class=\"" << cls << "\"/>\n";
-    }
-
-    void line(double x1, double y1, double x2, double y2, std::string_view cls,
-              std::string_view extra = {}) {
-        out_ << "<line x1=\"" << num(x1) << "\" y1=\"" << num(y1) << "\" x2=\"" << num(x2)
-             << "\" y2=\"" << num(y2) << "\" class=\"" << cls << '"';
-        if (!extra.empty()) out_ << ' ' << extra;
-        out_ << "/>\n";
-    }
-
-    void circle(double cx, double cy, double r, std::string_view cls) {
-        out_ << "<circle cx=\"" << num(cx) << "\" cy=\"" << num(cy) << "\" r=\"" << num(r)
-             << "\" class=\"" << cls << "\"/>\n";
-    }
-
-    void text(double x, double y, std::string_view content, std::string_view cls,
-              std::string_view anchor = "start", double rotate_deg = 0.0) {
-        out_ << "<text x=\"" << num(x) << "\" y=\"" << num(y) << "\" class=\"" << cls << '"';
-        if (anchor != "start") out_ << " text-anchor=\"" << anchor << '"';
-        if (rotate_deg != 0.0) {
-            out_ << " transform=\"rotate(" << num(rotate_deg) << ' ' << num(x) << ' ' << num(y) << ")\"";
-        }
-        out_ << '>' << xml_escape(content) << "</text>\n";
-    }
-
-    void raw(std::string_view markup) { out_ << markup << '\n'; }
-
-    std::string finish() {
-        out_ << "</svg>\n";
-        return out_.str();
-    }
-
-private:
-    std::ostringstream out_;
-};
+// Overview sheet layout.
+constexpr double kSplitX     = 850.0;   // left column | right column
+constexpr double kLeftSplitY = 870.0;   // pinout view | documents
+constexpr double kArchitectureTop = 495.0;
 
 // ---------------------------------------------------------------------------
 // Data helpers
@@ -232,6 +52,11 @@ const Spec* find_spec(const Blueprint& bp, std::string_view name) {
     return nullptr;
 }
 
+// Identification rows (from distributors), not technical specifications.
+bool is_descriptive_spec(const Spec& spec) {
+    return spec.name == "Description" || spec.name == "Category" || spec.name == "Lifecycle";
+}
+
 std::string spec_text(const Spec& spec) {
     return spec.unit ? spec.value + ' ' + *spec.unit : spec.value;
 }
@@ -252,93 +77,6 @@ std::string pin_label(const Pin& pin) {
     }
     if (hidden > 0) label += " +" + std::to_string(hidden);
     return label;
-}
-
-std::string mv_text(std::int32_t mv) { return std::format("{:.2f}", mv / 1000.0); }
-
-// ---------------------------------------------------------------------------
-// Sheet furniture: paper, grid, border with zones, header, stamp
-// ---------------------------------------------------------------------------
-void draw_paper(Svg& svg) {
-    svg.raw(R"svg(<rect x="0" y="0" width="100%" height="100%" fill="url(#paper)"/>)svg");
-    for (double x = 0; x <= kSheetW; x += 20) {
-        svg.line(x, 0, x, kSheetH, static_cast<int>(x) % 100 == 0 ? "grid-major" : "grid-minor");
-    }
-    for (double y = 0; y <= kSheetH; y += 20) {
-        svg.line(0, y, kSheetW, y, static_cast<int>(y) % 100 == 0 ? "grid-major" : "grid-minor");
-    }
-}
-
-void draw_border(Svg& svg) {
-    svg.rect(kOuter, kOuter, kSheetW - 2 * kOuter, kSheetH - 2 * kOuter, "frame-outer");
-    svg.rect(kInner, kInner, kSheetW - 2 * kInner, kSheetH - 2 * kInner, "frame-inner");
-
-    const double inner_w = kSheetW - 2 * kInner;
-    const double inner_h = kSheetH - 2 * kInner;
-    const double band_mid = (kOuter + kInner) / 2;
-
-    constexpr int columns = 8;
-    for (int i = 0; i < columns; ++i) {
-        const double x0 = kInner + inner_w * i / columns;
-        const double xm = x0 + inner_w / columns / 2;
-        const std::string label = std::to_string(i + 1);
-        svg.text(xm, band_mid + 5, label, "t-zone", "middle");
-        svg.text(xm, kSheetH - band_mid + 5, label, "t-zone", "middle");
-        if (i > 0) {
-            svg.line(x0, kOuter, x0, kInner, "thin");
-            svg.line(x0, kSheetH - kInner, x0, kSheetH - kOuter, "thin");
-        }
-    }
-
-    constexpr std::string_view rows = "ABCDEF";
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        const double y0 = kInner + inner_h * static_cast<double>(i) / static_cast<double>(rows.size());
-        const double ym = y0 + inner_h / static_cast<double>(rows.size()) / 2;
-        const std::string label(1, rows[i]);
-        svg.text(band_mid, ym + 5, label, "t-zone", "middle");
-        svg.text(kSheetW - band_mid, ym + 5, label, "t-zone", "middle");
-        if (i > 0) {
-            svg.line(kOuter, y0, kInner, y0, "thin");
-            svg.line(kSheetW - kInner, y0, kSheetW - kOuter, y0, "thin");
-        }
-    }
-
-    // Region separators.
-    svg.line(kInner, kHeaderBottom, kSheetW - kInner, kHeaderBottom, "line");
-    svg.line(kInner, kHeaderBottom + 4, kSheetW - kInner, kHeaderBottom + 4, "thin");
-    svg.line(kSplitX, kHeaderBottom + 4, kSplitX, kSheetH - kInner, "line");
-    svg.line(kInner, kLeftSplitY, kSplitX, kLeftSplitY, "line");
-    svg.line(kSplitX, kRightSplitY, kSheetW - kInner, kRightSplitY, "line");
-}
-
-void draw_header(Svg& svg, const Blueprint& bp) {
-    const Identity& id = bp.identity;
-    svg.text(97, 98, "ENGINEERING BLUEPRINT  //  DEVICE SHEET", "t-kicker");
-    svg.text(95, 145, upper(id.part_number), "t-hero");
-
-    std::string subtitle = upper(id.manufacturer);
-    if (!id.family.empty()) subtitle += "  ·  " + upper(id.family);
-    subtitle += "  ·  " + upper(std::string(to_string(id.type)));
-    svg.text(97, 163, subtitle, "t-sub");
-}
-
-void draw_stamp(Svg& svg, const Blueprint& bp) {
-    if (bp.confidence == Confidence::High) return;
-    svg.raw(R"svg(<g transform="rotate(-6 1450 118)">)svg");
-    svg.rect(1320, 86, 260, 64, "stamp", 6);
-    svg.rect(1326, 92, 248, 52, "stamp", 4);
-    svg.text(1450, 118, "PRELIMINARY", "t-stamp", "middle");
-    svg.text(1450, 136, "CONFIDENCE: " + upper(std::string(to_string(bp.confidence))),
-             "t-stamp-small", "middle");
-    svg.raw("</g>");
-}
-
-void section_title(Svg& svg, double x, double y, double width, std::string_view tag,
-                   std::string_view title) {
-    svg.text(x, y, std::string(tag), "t-h t-accent");
-    constexpr double advance = 14 * kGlyph + 3;   // font advance + letter-spacing of .t-h
-    svg.text(x + (static_cast<double>(tag.size()) + 1.5) * advance, y, std::string(title), "t-h");
-    svg.line(x, y + 7, x + width, y + 7, "thin");
 }
 
 // ---------------------------------------------------------------------------
@@ -530,28 +268,44 @@ void draw_specs(Svg& svg, const Blueprint& bp) {
     section_title(svg, x, y, w, "TABLE 1", "KEY SPECIFICATIONS");
     y += 28;
 
-    auto row = [&](std::string_view name, const std::string& value, std::string_view source) {
-        svg.text(x, y, upper(name), "t-body");
-        const double name_end = x + (static_cast<double>(name.size()) + 1) * 12.5 * kGlyph;
-        const double value_start = x + w - 60 - (static_cast<double>(value.size()) + 1) * 12.5 * kGlyph;
-        if (value_start > name_end) svg.line(name_end, y - 3, value_start, y - 3, "dash");
-        svg.text(x + w - 60, y, value, "t-body", "end");
-        svg.text(x + w, y, source.empty() ? "[--]" : "[" + std::string(source) + "]", "t-small t-accent", "end");
-        y += 22;
-    };
-
-    for (const Spec& spec : bp.specs) row(spec.name, spec_text(spec), spec.source_id);
-
+    struct Row { std::string name, value, source; };
+    std::vector<Row> rows;
+    std::vector<Row> trailing;   // descriptive rows go after the electrical ones
+    for (const Spec& spec : bp.specs) {
+        (is_descriptive_spec(spec) ? trailing : rows).push_back({spec.name, spec_text(spec), spec.source_id});
+    }
     const PowerInfo& power = bp.power;
     if (power.vdd_min_mv || power.vdd_max_mv) {
         const std::string lo = power.vdd_min_mv ? mv_text(*power.vdd_min_mv) : "?";
         const std::string hi = power.vdd_max_mv ? mv_text(*power.vdd_max_mv) : "?";
-        row("Supply VDD", lo + " - " + hi + " V", power.source_id);
+        rows.push_back({"Supply VDD", lo + " - " + hi + " V", power.source_id});
     }
     if (power.idd_max_ua) {
-        row("Supply current max", std::format("{:.1f} mA", *power.idd_max_ua / 1000.0), power.source_id);
+        rows.push_back({"Supply current max", std::format("{:.1f} mA", *power.idd_max_ua / 1000.0), power.source_id});
     }
-    if (bp.identity.temp_range) row("Temperature (part grade)", *bp.identity.temp_range, "");
+    if (bp.identity.temp_range) rows.push_back({"Temperature (part grade)", *bp.identity.temp_range, ""});
+    rows.insert(rows.end(), trailing.begin(), trailing.end());
+
+    constexpr double row_h = 22, font = 12.5;
+    const double last_baseline = kArchitectureTop - 28;
+    const auto capacity = static_cast<std::size_t>((last_baseline - y) / row_h) + 1;
+    const std::size_t shown = rows.size() <= capacity ? rows.size() : capacity - 1;
+
+    for (std::size_t k = 0; k < shown; ++k) {
+        const Row& r = rows[k];
+        const std::string name = upper(r.name);
+        svg.text(x, y, name, "t-body");
+        const double name_end = x + (static_cast<double>(name.size()) + 1) * font * kGlyph;
+        const std::string value = fit(r.value, chars_fitting(x + w - 60 - name_end - 16, font));
+        const double value_start = x + w - 60 - (static_cast<double>(value.size()) + 1) * font * kGlyph;
+        if (value_start > name_end) svg.line(name_end, y - 3, value_start, y - 3, "dash");
+        svg.text(x + w - 60, y, value, "t-body", "end");
+        svg.text(x + w, y, r.source.empty() ? "[--]" : "[" + r.source + "]", "t-small t-accent", "end");
+        y += row_h;
+    }
+    if (shown < rows.size()) {
+        svg.text(x, y, std::format("+{} MORE ROWS IN THE MARKDOWN REPORT", rows.size() - shown), "t-small t-warn");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -559,7 +313,7 @@ void draw_specs(Svg& svg, const Blueprint& bp) {
 // ---------------------------------------------------------------------------
 void draw_architecture(Svg& svg, const Blueprint& bp) {
     const double x = kSplitX + 30, w = kSheetW - kInner - 22 - x;
-    const double top = 495;
+    const double top = kArchitectureTop;
     section_title(svg, x, top, w, "VIEW B", "ARCHITECTURE (SIMPLIFIED)");
 
     const double box_y = top + 26, box_h = 62, bus_y = top + 128;
@@ -619,7 +373,7 @@ void draw_notes(Svg& svg, const Blueprint& bp) {
     int index = 1;
     for (const Gotcha& gotcha : bp.gotchas) {
         const auto lines = wrap(upper(gotcha.text) + "  [" + gotcha.source_id + "]", width);
-        if (y + 16.0 * static_cast<double>(lines.size()) > kRightSplitY - 8) {
+        if (y + 16.0 * static_cast<double>(lines.size()) > kFooterTop - 8) {
             svg.text(x, y, "... more notes in the report", "t-small t-warn");
             break;
         }
@@ -638,7 +392,7 @@ void draw_notes(Svg& svg, const Blueprint& bp) {
 // ---------------------------------------------------------------------------
 void draw_coverage(Svg& svg, const Blueprint& bp) {
     const double x = kSplitX + 30, w = 300;
-    double y = kRightSplitY + 30;
+    double y = kFooterTop + 30;
 
     const Identity& id = bp.identity;
     const int id_fields = !id.manufacturer.empty() + !id.family.empty() + !id.part_number.empty() +
@@ -648,12 +402,15 @@ void draw_coverage(Svg& svg, const Blueprint& bp) {
     std::size_t verified = 0;
     for (const Document& doc : bp.documents) verified += doc.verified ? 1 : 0;
 
+    const auto spec_count = static_cast<std::size_t>(
+        std::count_if(bp.specs.begin(), bp.specs.end(), [](const Spec& s) { return !is_descriptive_spec(s); }));
+
     struct Row { std::string_view name; double ratio; std::string value; };
     const double pins = pkg.pin_count > 0 ? static_cast<double>(bp.pinout.size()) / pkg.pin_count : 0.0;
     const double docs = bp.documents.empty() ? 0.0 : static_cast<double>(verified) / static_cast<double>(bp.documents.size());
     const std::vector<Row> rows = {
         {"IDENTITY",          id_fields / 7.0, std::format("{}/7", id_fields)},
-        {"KEY SPECS",         std::min(1.0, static_cast<double>(bp.specs.size()) / 8.0), std::format("{}/8", bp.specs.size())},
+        {"KEY SPECS",         std::min(1.0, static_cast<double>(spec_count) / 8.0), std::format("{}/8", spec_count)},
         {"PINOUT",            pins, std::format("{}/{}", bp.pinout.size(), pkg.pin_count)},
         {"PACKAGE GEOMETRY",  0.0, "none"},
         {"DOCS VERIFIED",     docs, std::format("{}/{}", verified, bp.documents.size())},
@@ -674,57 +431,54 @@ void draw_coverage(Svg& svg, const Blueprint& bp) {
     }
 }
 
-void draw_title_block(Svg& svg, const Blueprint& bp) {
-    const double x = 1190, y = kRightSplitY + 14, w = kSheetW - kInner - 14 - x, h = kSheetH - kInner - 14 - y;
-    svg.rect(x, y, w, h, "line");
-
-    const double title_h = 40;
-    svg.text(x + 8, y + 12, "TITLE", "t-tiny");
-    svg.text(x + 8, y + 32, upper(bp.identity.part_number), "t-chip");
-    svg.line(x, y + title_h, x + w, y + title_h, "line");
-
-    const std::string date = bp.sources.empty() ? "-" : bp.sources.front().retrieved_at;
-    const std::vector<std::pair<std::string_view, std::string>> cells = {
-        {"MANUFACTURER", upper(bp.identity.manufacturer)},
-        {"TYPE", upper(std::string(to_string(bp.identity.type)))},
-        {"PACKAGE", bp.identity.package ? upper(*bp.identity.package) : "-"},
-        {"CONFIDENCE", upper(std::string(to_string(bp.confidence)))},
-        {"DATE", date},
-        {"SHEET", "1/1 · NTS"},
-    };
-
-    constexpr std::size_t columns = 3;
-    const double cell_w = w / columns, cell_h = (h - title_h - 14) / 2;
-    for (std::size_t k = 0; k < cells.size(); ++k) {
-        const double cx = x + cell_w * static_cast<double>(k % columns);
-        const double cy = y + title_h + cell_h * static_cast<double>(k / columns);
-        svg.rect(cx, cy, cell_w, cell_h, "thin");
-        svg.text(cx + 6, cy + 11, std::string(cells[k].first), "t-tiny");
-        svg.text(cx + 6, cy + 27, fit(cells[k].second, chars_fitting(cell_w - 12, 10.5)),
-                 cells[k].first == "CONFIDENCE" && bp.confidence != Confidence::High ? "t-small t-warn" : "t-small");
-    }
-    svg.text(x + w / 2, y + h - 5,
-             "DRAWN BY BLUEPRINT-GEN v" + std::string(bp::version()) + "  ·  SOURCES: " +
-                 std::to_string(bp.sources.size()),
-             "t-tiny", "middle");
+void draw_overview_regions(Svg& svg) {
+    svg.line(kSplitX, kHeaderBottom + 4, kSplitX, kSheetH - kInner, "line");
+    svg.line(kInner, kLeftSplitY, kSplitX, kLeftSplitY, "line");
+    svg.line(kSplitX, kFooterTop, kSheetW - kInner, kFooterTop, "line");
 }
 
 }  // namespace
 
-std::string to_svg(const Blueprint& blueprint) {
+namespace detail {
+
+std::string overview_sheet(const Blueprint& blueprint, SheetNumber sheet) {
     Svg svg;
-    draw_paper(svg);
-    draw_border(svg);
-    draw_header(svg, blueprint);
-    draw_stamp(svg, blueprint);
+    draw_frame(svg, blueprint, "DEVICE SHEET");
+    draw_overview_regions(svg);
     draw_pinout_view(svg, blueprint);
     draw_documents(svg, blueprint);
     draw_specs(svg, blueprint);
     draw_architecture(svg, blueprint);
     draw_notes(svg, blueprint);
     draw_coverage(svg, blueprint);
-    draw_title_block(svg, blueprint);
+    draw_title_block(svg, blueprint, sheet);
     return svg.finish();
+}
+
+}  // namespace detail
+
+std::string to_svg(const Blueprint& blueprint) {
+    return detail::overview_sheet(blueprint, {});
+}
+
+std::vector<Sheet> to_svg_set(const Blueprint& blueprint) {
+    struct Planned {
+        std::string_view kind;
+        detail::PageRenderer render;
+    };
+    std::vector<Planned> plan;
+    plan.push_back({"overview", [&blueprint](detail::SheetNumber n) { return detail::overview_sheet(blueprint, n); }});
+    for (auto& page : detail::pin_table_pages(blueprint)) plan.push_back({"pin-table", std::move(page)});
+    for (auto& page : detail::peripheral_map_pages(blueprint)) plan.push_back({"peripheral-map", std::move(page)});
+
+    std::vector<Sheet> sheets;
+    const int total = static_cast<int>(plan.size());
+    for (int k = 0; k < total; ++k) {
+        const auto& item = plan[static_cast<std::size_t>(k)];
+        sheets.push_back(Sheet{.name = std::format("{:02}-{}", k + 1, item.kind),
+                               .svg = item.render({.index = k + 1, .total = total})});
+    }
+    return sheets;
 }
 
 }  // namespace bp::render

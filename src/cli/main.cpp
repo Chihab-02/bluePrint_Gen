@@ -1,5 +1,7 @@
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <format>
 #include <iostream>
 #include <string>
@@ -20,7 +22,8 @@ void print_usage() {
     std::cerr << "BluePrint-Gen v" << bp::version() << '\n'
               << "usage:\n"
               << "  blueprint <device-or-part-number>   print the built-in sample blueprint\n"
-              << "  blueprint --svg <device>            blueprint sheet as SVG\n"
+              << "  blueprint --svg <device>            blueprint overview sheet as SVG\n"
+              << "  blueprint --sheets <dir> <device>   full drawing set, one SVG per sheet\n"
               << "  blueprint --mouser <part-number>    look up a part on Mouser\n";
 }
 
@@ -60,6 +63,26 @@ bp::Blueprint build_blueprint(std::string_view query) {
 
 int run_svg(std::string_view query) {
     std::cout << bp::render::to_svg(build_blueprint(query));
+    return EXIT_SUCCESS;
+}
+
+int run_sheets(const std::filesystem::path& dir, std::string_view query) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        std::cerr << "error: cannot create " << dir.string() << ": " << ec.message() << '\n';
+        return EXIT_FAILURE;
+    }
+    for (const auto& sheet : bp::render::to_svg_set(build_blueprint(query))) {
+        const std::filesystem::path path = dir / (sheet.name + ".svg");
+        std::ofstream file(path, std::ios::binary);
+        file << sheet.svg;
+        if (!file.flush()) {
+            std::cerr << "error: cannot write " << path.string() << '\n';
+            return EXIT_FAILURE;
+        }
+        std::cout << path.string() << '\n';
+    }
     return EXIT_SUCCESS;
 }
 
@@ -115,6 +138,9 @@ int main(int argc, char* argv[]) {
 
     if (argc == 3 && std::string_view(argv[1]) == "--svg") {
         return run_svg(argv[2]);
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--sheets") {
+        return run_sheets(argv[2], argv[3]);
     }
     if (argc == 3 && std::string_view(argv[1]) == "--mouser") {
         return run_mouser(argv[2]);

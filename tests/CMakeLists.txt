@@ -36,6 +36,7 @@ bp_add_cli_test(unknown_option_arg  "usage:" --bogus STM32F103C8T6)
 bp_add_cli_test(svg_missing_arg     "usage:" --svg)
 bp_add_cli_test(mouser_missing_arg  "usage:" --mouser)
 bp_add_cli_test(too_many_args       "usage:" --svg a b)
+bp_add_cli_test(sheets_missing_arg  "usage:" --sheets out)
 bp_add_cli_test(mouser_missing_key  "MOUSER_API_KEY is not set" --mouser STM32F103C8T6)
 
 bp_add_cli_exit_test(no_args)
@@ -45,3 +46,4 @@ bp_add_cli_exit_test(mouser_missing_key --mouser STM32F103C8T6)
 
 # Offline success path: a non-STM32 query renders without any fetch.
 bp_add_cli_test(markdown_offline "# .*ESP32" ESP32-S3)
+bp_add_cli_test(sheets_offline "03-peripheral-map.svg" --sheets sheets ESP32-S3)
