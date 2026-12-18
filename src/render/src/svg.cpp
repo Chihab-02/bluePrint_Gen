@@ -28,7 +28,8 @@ constexpr double kArchitectureTop = 495.0;
 struct PackageInfo {
     std::string family;   // "LQFP"
     int pin_count = 0;    // 48
-    bool quad = false;    // pins on four sides
+    bool quad = false;    // pins on four sides (QFP, QFN)
+    bool dual = false;    // pins on two long sides (DIP, SOIC, SSOP, TSSOP, ...)
 };
 
 PackageInfo parse_package(const std::optional<std::string>& package) {
@@ -36,13 +37,23 @@ PackageInfo parse_package(const std::optional<std::string>& package) {
     if (!package) return info;
     const std::string text = upper(*package);
     const auto digit = text.find_first_of("0123456789");
-    info.family = text.substr(0, digit);
-    if (digit != std::string::npos) {
-        std::from_chars(text.data() + digit, text.data() + text.size(), info.pin_count);
+    if (digit == 0) {
+        // Distributor style: "28-PDIP", "56-QFN (7x7)".
+        const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), info.pin_count);
+        std::size_t k = static_cast<std::size_t>(end - text.data());
+        if (ec != std::errc{} || k >= text.size() || text[k] != '-') return PackageInfo{};
+        for (++k; k < text.size() && text[k] >= 'A' && text[k] <= 'Z'; ++k) info.family += text[k];
+    } else {
+        // Library style: "DIP28", "LQFP48".
+        info.family = text.substr(0, digit);
+        if (digit != std::string::npos) {
+            std::from_chars(text.data() + digit, text.data() + text.size(), info.pin_count);
+        }
     }
-    const bool quad_family = info.family.find("QFP") != std::string::npos ||
-                             info.family.find("QFN") != std::string::npos;
-    info.quad = quad_family && info.pin_count >= 8 && info.pin_count % 4 == 0;
+    const auto has = [&](std::string_view part) { return info.family.find(part) != std::string::npos; };
+    info.quad = (has("QFP") || has("QFN")) && info.pin_count >= 8 && info.pin_count % 4 == 0;
+    info.dual = (has("DIP") || has("SOIC") || has("SOP") || info.family == "SO") && info.pin_count >= 4 &&
+                info.pin_count % 2 == 0;
     return info;
 }
 
@@ -97,7 +108,7 @@ void draw_pinout_view(Svg& svg, const Blueprint& bp) {
     if (bp.identity.package) title += "  ·  " + upper(*bp.identity.package);
     section_title(svg, left, top, right - left, "VIEW A", title);
 
-    if (!pkg.quad) {
+    if (!pkg.quad && !pkg.dual) {
         svg.rect(left + 120, top + 80, right - left - 240, bottom - top - 160, "box-dash");
         svg.text((left + right) / 2, (top + bottom) / 2, "PACKAGE DRAWING NOT AVAILABLE",
                  "t-body", "middle");
@@ -121,13 +132,17 @@ void draw_pinout_view(Svg& svg, const Blueprint& bp) {
         if (pin.number && *pin.number >= 1 && *pin.number <= pkg.pin_count) known[*pin.number] = &pin;
     }
 
-    const int per_side = pkg.pin_count / 4;
-    const double pitch = std::min(22.0, 300.0 / per_side);
+    // Quad packages are square with pins on four sides; dual packages are tall with
+    // pins 1..N/2 down the left side and the rest up the right side.
+    const int per_side = pkg.pin_count / (pkg.quad ? 4 : 2);
     const double margin = 18.0;
-    const double body = per_side * pitch + 2 * margin;
+    const double pitch = pkg.quad ? std::min(22.0, 300.0 / per_side)
+                                  : std::min(22.0, (bottom - top - 190 - 2 * margin) / per_side);
+    const double body_h = per_side * pitch + 2 * margin;
+    const double body_w = pkg.quad ? body_h : 150.0;
     const double pin_len = 24.0, pin_w = pitch * 0.42;
-    const double cx = 400.0, cy = (top + bottom) / 2 + 8;
-    const double bx = cx - body / 2, by = cy - body / 2;
+    const double cx = 400.0, cy = (top + bottom) / 2 + (pkg.quad ? 8 : -10);
+    const double bx = cx - body_w / 2, by = cy - body_h / 2;
     const double label_font = 10.5;
 
     // Legend.
@@ -151,14 +166,26 @@ void draw_pinout_view(Svg& svg, const Blueprint& bp) {
     }
 
     // Body.
-    svg.rect(bx, by, body, body, "body", 3);
+    svg.rect(bx, by, body_w, body_h, "body", 3);
     svg.circle(bx + 16, by + 16, 5, "dot");
-    svg.text(cx, cy - 14, upper(bp.identity.part_number), "t-chip", "middle");
-    svg.text(cx, cy + 6, pkg.family + std::to_string(pkg.pin_count), "t-small", "middle");
-    svg.text(cx, cy + 22, upper(bp.identity.manufacturer), "t-tiny", "middle");
+    if (pkg.quad) {
+        svg.text(cx, cy - 14, upper(bp.identity.part_number), "t-chip", "middle");
+        svg.text(cx, cy + 6, pkg.family + std::to_string(pkg.pin_count), "t-small", "middle");
+        svg.text(cx, cy + 22, upper(bp.identity.manufacturer), "t-tiny", "middle");
+    } else {
+        // Notch at the pin-1 end; marking runs along the body, as printed on the part.
+        svg.raw(std::format(R"svg(<path d="M {} {} A 12 12 0 0 0 {} {}" class="line" fill="none"/>)svg", num(cx - 12),
+                            num(by), num(cx + 12), num(by)));
+        const auto max = chars_fitting(body_h - 2 * margin, 18.0);
+        svg.text(cx - 6, cy, fit(upper(bp.identity.part_number), max), "t-chip", "middle", -90);
+        svg.text(cx + 16, cy, pkg.family + std::to_string(pkg.pin_count), "t-small", "middle", -90);
+        svg.text(cx + 32, cy, fit(upper(bp.identity.manufacturer), chars_fitting(body_h - 2 * margin, 8.5)),
+                 "t-tiny", "middle", -90);
+    }
 
     for (int number = 1; number <= pkg.pin_count; ++number) {
-        const int side = (number - 1) / per_side;   // 0 left, 1 bottom, 2 right, 3 top
+        // 0 left, 1 bottom, 2 right, 3 top
+        const int side = pkg.quad ? (number - 1) / per_side : (number <= per_side ? 0 : 2);
         const double i = (number - 1) % per_side + 0.5;
         const auto it = known.find(number);
         const bool sourced = it != known.end();
@@ -182,18 +209,18 @@ void draw_pinout_view(Svg& svg, const Blueprint& bp) {
                 break;
             case 1:  // bottom, left -> right
                 px = bx + margin + i * pitch;
-                py = by + body + pin_len;
-                svg.rect(px - pin_w / 2, by + body, pin_w, pin_len, pin_cls);
-                svg.text(px, by + body - 6, num_text, "t-tiny", "middle");
+                py = by + body_h + pin_len;
+                svg.rect(px - pin_w / 2, by + body_h, pin_w, pin_len, pin_cls);
+                svg.text(px, by + body_h - 6, num_text, "t-tiny", "middle");
                 break;
             case 2:  // right, bottom -> top
-                py = by + body - margin - i * pitch;
-                px = bx + body + pin_len;
-                svg.rect(bx + body, py - pin_w / 2, pin_len, pin_w, pin_cls);
-                svg.text(bx + body - 6, py + 3, num_text, "t-tiny", "end");
+                py = by + body_h - margin - i * pitch;
+                px = bx + body_w + pin_len;
+                svg.rect(bx + body_w, py - pin_w / 2, pin_len, pin_w, pin_cls);
+                svg.text(bx + body_w - 6, py + 3, num_text, "t-tiny", "end");
                 break;
             default:  // top, right -> left
-                px = bx + body - margin - i * pitch;
+                px = bx + body_w - margin - i * pitch;
                 py = by - pin_len;
                 svg.rect(px - pin_w / 2, by - pin_len, pin_w, pin_len, pin_cls);
                 svg.text(px, by + 13, num_text, "t-tiny", "middle");
@@ -234,12 +261,17 @@ void draw_pinout_view(Svg& svg, const Blueprint& bp) {
     // Body dimension: geometry is not in the data model yet, so the value is unknown.
     const double dim_y = bottom - 16;
     // The left extension line is broken around the legend so it does not cross its text.
-    svg.line(bx, by + body + pin_len + 4, bx, legend_y - 14, "dash");
+    const double below_body = by + body_h + (pkg.quad ? pin_len : 0) + 4;
+    svg.line(bx, below_body, bx, legend_y - 14, "dash");
     svg.line(bx, dim_y - 6, bx, dim_y + 6, "dash");
-    svg.line(bx + body, by + body + pin_len + 4, bx + body, dim_y + 6, "dash");
-    svg.line(bx, dim_y, bx + body, dim_y, "dim",
+    svg.line(bx + body_w, below_body, bx + body_w, dim_y + 6, "dash");
+    svg.line(bx, dim_y, bx + body_w, dim_y, "dim",
              R"svg(marker-start="url(#arrow)" marker-end="url(#arrow)")svg");
-    svg.text(cx, dim_y - 5, "BODY ?.?? mm  ·  PITCH ?.?? mm", "t-small t-accent", "middle");
+    if (pkg.quad) {
+        svg.text(cx, dim_y - 5, "BODY ?.?? mm  ·  PITCH ?.?? mm", "t-small t-accent", "middle");
+    } else {   // narrow body: text beside the dimension line
+        svg.text(bx + body_w + 10, dim_y + 4, "BODY ?.?? mm  ·  PITCH ?.?? mm", "t-small t-accent");
+    }
 }
 
 // ---------------------------------------------------------------------------

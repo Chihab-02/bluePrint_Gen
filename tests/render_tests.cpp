@@ -182,7 +182,44 @@ void test_sheet_set() {
 
 }  // namespace
 
+namespace {
+
+bp::Blueprint with_package(std::string package, int pins) {
+    bp::Blueprint blueprint;
+    blueprint.identity.part_number = "TEST";
+    blueprint.identity.package = std::move(package);
+    for (int n = 1; n <= pins; ++n) {
+        blueprint.pinout.push_back(bp::Pin{.name = "IO" + std::to_string(n), .number = n, .functions = {},
+                                           .source_id = "s1", .kind = bp::PinKind::Io});
+    }
+    return blueprint;
+}
+
+bool draws_top_view(const bp::Blueprint& blueprint, int pins) {
+    const std::string svg = bp::render::to_svg(blueprint);
+    return !contains(svg, "PACKAGE DRAWING NOT AVAILABLE") &&
+           contains(svg, std::format("{} OF {} PINS SOURCED", pins, pins)) && bp::xml::parse(svg).has_value();
+}
+
+void test_top_view_packages() {
+    check(draws_top_view(with_package("DIP28", 28), 28), "DIP28 drawn (two sides)");
+    check(draws_top_view(with_package("SOIC8", 8), 8), "SOIC8 drawn");
+    check(draws_top_view(with_package("TSSOP20", 20), 20), "TSSOP20 drawn");
+    check(draws_top_view(with_package("28-PDIP", 28), 28), "distributor style 28-PDIP drawn");
+    check(draws_top_view(with_package("56-QFN (7x7)", 56), 56), "distributor style 56-QFN drawn (four sides)");
+    check(draws_top_view(with_package("LQFP48", 48), 48), "LQFP48 still drawn");
+    check(!draws_top_view(with_package("SOT-23-5", 5), 5), "SOT-23 has no template");
+    check(!draws_top_view(with_package("DIP7", 7), 7), "odd pin count is not a dual package");
+    check(!draws_top_view(with_package("94-WLCSP", 94), 94), "WLCSP (ball grid) not drawn");
+
+    const std::string many = bp::render::to_svg(with_package("TSSOP64", 64));
+    check(contains(many, "64 OF 64 PINS SOURCED") && bp::xml::parse(many).has_value(), "64-pin dual package fits");
+}
+
+}  // namespace
+
 int main() {
+    test_top_view_packages();
     test_markdown();
     test_svg();
     test_natural_order();
