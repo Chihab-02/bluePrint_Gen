@@ -95,6 +95,17 @@ void draw_border(Svg& svg) {
     svg.line(kInner, kHeaderBottom + 4, kSheetW - kInner, kHeaderBottom + 4, "thin");
 }
 
+// Attribution of every source, in the margin below the frame.
+void draw_credits(Svg& svg, const Blueprint& bp) {
+    if (bp.sources.empty()) return;
+    std::string text = "DATA:";
+    for (const Source& source : bp.sources) {
+        text += "  [" + source.id + "] " + provider_of(source.url) + " (" + host_of(source.url) + ")";
+    }
+    text += "   ·   Values as published by each source. Not affiliated with or endorsed by any data provider.";
+    svg.text(kOuter, kSheetH - 16, fit(text, chars_fitting(kSheetW - 2 * kOuter, 10.5)), "t-small");
+}
+
 void draw_header(Svg& svg, const Blueprint& bp, std::string_view kicker) {
     const Identity& id = bp.identity;
     svg.text(97, 98, "ENGINEERING BLUEPRINT  //  " + std::string(kicker), "t-kicker");
@@ -194,6 +205,17 @@ std::string host_of(std::string_view url) {
     return std::string(rest.substr(0, rest.find('/')));
 }
 
+// Who published a source, as the provider writes its name (with the licence
+// where one requires attribution).
+std::string provider_of(std::string_view url) {
+    const std::string host = host_of(url);
+    if (host.ends_with("digikey.com")) return "DigiKey";
+    if (host.ends_with("mouser.com")) return "Mouser Electronics";
+    if (url.find("gitlab.com/kicad/") != std::string_view::npos) return "KiCad Libraries, CC-BY-SA 4.0";
+    if (url.find("STMicroelectronics/") != std::string_view::npos) return "STMicroelectronics, BSD-3-Clause";
+    return host;
+}
+
 std::string mv_text(std::int32_t mv) { return std::format("{:.2f}", mv / 1000.0); }
 
 // ---------------------------------------------------------------------------
@@ -257,6 +279,7 @@ std::string Svg::finish() {
 void draw_frame(Svg& svg, const Blueprint& bp, std::string_view kicker) {
     draw_paper(svg);
     draw_border(svg);
+    draw_credits(svg, bp);
     draw_header(svg, bp, kicker);
     draw_stamp(svg, bp);
 }

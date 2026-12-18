@@ -3,6 +3,7 @@
 #include <chrono>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "blueprint/result.hpp"
 
@@ -31,15 +32,25 @@ struct HttpOptions {
     long                 max_redirects = 5;   // 0: do not follow; a 3xx is returned as-is
 };
 
+// A POST request. Header lines are "Name: value"; lines containing CR or LF
+// are rejected so a value cannot inject extra headers.
+struct PostRequest {
+    std::string              url;
+    std::string              body;
+    std::string              content_type = "application/json";
+    std::vector<std::string> headers;
+};
+
 class HttpClient {
 public:
     explicit HttpClient(HttpOptions options = {});
 
     Result<HttpResponse> get(const std::string& url) const;
     Result<HttpResponse> post_json(const std::string& url, const std::string& json_body) const;
+    Result<HttpResponse> post(const PostRequest& request) const;
 
 private:
-    Result<HttpResponse> perform(const std::string& url, const std::string* json_body) const;
+    Result<HttpResponse> perform(const std::string& url, const PostRequest* post) const;
 
     HttpOptions options_;
 };

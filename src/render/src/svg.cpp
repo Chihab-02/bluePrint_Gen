@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <format>
+#include <initializer_list>
 #include <map>
 #include <string>
 #include <string_view>
@@ -45,9 +46,13 @@ PackageInfo parse_package(const std::optional<std::string>& package) {
     return info;
 }
 
-const Spec* find_spec(const Blueprint& bp, std::string_view name) {
-    for (const Spec& spec : bp.specs) {
-        if (upper(spec.name).find(upper(name)) != std::string::npos) return &spec;
+// First spec whose name equals one of `names` (case-insensitive). Exact names,
+// because sources reuse words: DigiKey's "Frequency" is the radio band, not the CPU clock.
+const Spec* find_spec_named(const Blueprint& bp, std::initializer_list<std::string_view> names) {
+    for (const std::string_view name : names) {
+        for (const Spec& spec : bp.specs) {
+            if (upper(spec.name) == upper(name)) return &spec;
+        }
     }
     return nullptr;
 }
@@ -55,7 +60,7 @@ const Spec* find_spec(const Blueprint& bp, std::string_view name) {
 // Identification rows (from distributors), not technical specifications.
 bool is_descriptive_spec(const Spec& spec) {
     return spec.name == "Description" || spec.name == "Summary" || spec.name == "Category" ||
-           spec.name == "Lifecycle";
+           spec.name == "Lifecycle" || spec.name == "Product Status";
 }
 
 std::string spec_text(const Spec& spec) {
@@ -99,7 +104,9 @@ void draw_pinout_view(Svg& svg, const Blueprint& bp) {
         const bool has_pads = std::any_of(bp.pinout.begin(), bp.pinout.end(),
                                           [](const Pin& p) { return p.pad.has_value(); });
         std::string reason = "needs package type + pin count";
-        if (has_pads) {
+        if (bp.pinout.empty() && bp.identity.package) {
+            reason = "no pin data for this package: see the datasheet";
+        } else if (has_pads) {
             reason = "pins are ball / pad labels (grid package): see the pin table";
         } else if (pkg.pin_count > 0) {
             reason = std::format("no top-view template for {} packages yet", pkg.family);
@@ -342,10 +349,10 @@ void draw_architecture(Svg& svg, const Blueprint& bp) {
         svg.line(bx + bw / 2, box_y + box_h, bx + bw / 2, bus_y, "line");
     };
 
-    const Spec* core = find_spec(bp, "Core");
-    const Spec* freq = find_spec(bp, "frequency");
-    const Spec* flash = find_spec(bp, "Flash");
-    const Spec* sram = find_spec(bp, "SRAM");
+    const Spec* core = find_spec_named(bp, {"Core", "Core Processor"});
+    const Spec* freq = find_spec_named(bp, {"Max CPU frequency", "Speed"});
+    const Spec* flash = find_spec_named(bp, {"Flash", "Program Memory Size"});
+    const Spec* sram = find_spec_named(bp, {"SRAM", "RAM Size"});
     block(x, 230, core ? upper(core->value) : "CPU ?", freq ? spec_text(*freq) : "clock ?", core != nullptr);
     block(x + 250, 150, "FLASH", flash ? spec_text(*flash) : "?", flash != nullptr);
     block(x + 420, 150, "SRAM", sram ? spec_text(*sram) : "?", sram != nullptr);
@@ -431,7 +438,8 @@ void draw_coverage(Svg& svg, const Blueprint& bp) {
     const double docs = bp.documents.empty() ? 0.0 : static_cast<double>(verified) / static_cast<double>(bp.documents.size());
     const std::vector<Row> rows = {
         {"IDENTITY",          id_fields / 7.0, std::format("{}/7", id_fields)},
-        {"KEY SPECS",         std::min(1.0, static_cast<double>(spec_count) / 8.0), std::format("{}/8", spec_count)},
+        {"KEY SPECS",         std::min(1.0, static_cast<double>(spec_count) / 8.0),
+                              spec_count > 8 ? std::format("8/8 +{}", spec_count - 8) : std::format("{}/8", spec_count)},
         {"PINOUT",            pins, pinout_value},
         {"PACKAGE GEOMETRY",  0.0, "none"},
         {"DOCS VERIFIED",     docs, std::format("{}/{}", verified, bp.documents.size())},

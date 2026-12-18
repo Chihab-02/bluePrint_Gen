@@ -4,6 +4,8 @@
 #include <sstream>
 #include <string_view>
 
+#include "sheet.hpp"
+
 namespace bp::render {
 
 namespace {
@@ -156,11 +158,11 @@ void write_sources(std::ostringstream& out, const std::vector<Source>& sources) 
     if (sources.empty()) return;
     out << "## Sources\n\n";
     for (const Source& src : sources) {
-        out << "- [" << src.id << "] <" << src.url << ">";
+        out << "- [" << src.id << "] " << detail::provider_of(src.url) << ": <" << src.url << ">";
         if (src.page) out << " (p. " << *src.page << ")";
         out << ", retrieved " << src.retrieved_at << '\n';
     }
-    out << '\n';
+    out << "\nValues are as published by each source. Not affiliated with or endorsed by any data provider.\n\n";
 }
 
 }  // namespace

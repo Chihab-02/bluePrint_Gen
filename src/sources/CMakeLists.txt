@@ -1,4 +1,5 @@
 add_library(bp_sources STATIC
+    src/digikey.cpp
     src/kicad.cpp
     src/mouser.cpp
     src/st_pin_data.cpp)

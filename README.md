@@ -36,8 +36,19 @@ blueprint --mouser STM32F103C8T6                        # distributor lookup
 | Source | Used for | Access |
 |--------|----------|--------|
 | [STM32_open_pin_data](https://github.com/STMicroelectronics/STM32_open_pin_data) (STMicroelectronics, BSD-3-Clause) | STM32 pinout, pin types and signals, core, clock, memory, supply range, peripherals | public, fetched at runtime |
+| [DigiKey Product Information API v4](https://developer.digikey.com/) | any vendor: orderable part numbers for family and alias names (e.g. RP2040 → SC0914), parameters (core, speed, memory, supply, I/O, temperature, package), product status, datasheet link | free developer account (client id + secret) |
 | [Mouser Search API](https://www.mouser.com/api-search/) | any vendor: manufacturer, device type, description, category, lifecycle (NRND/obsolete becomes a note), datasheet link | free API key |
 | [KiCad symbol libraries](https://gitlab.com/kicad/libraries/kicad-symbols) (KiCad Library Team, CC-BY-SA 4.0 with design exception) | pinout for parts without a vendor pin source (Nordic, RP2040, ESP32 modules, AVR, sensors, interface ICs ...), package from the default footprint, datasheet link | public, downloaded once (~12 MB) and cached locally |
+
+When a name is not an exact part number, DigiKey's candidates are listed with their category and
+package and, in an interactive terminal, the user picks one; Mouser is then asked for that exact
+part. A KiCad symbol is only used when its package has the same pin count as the package DigiKey
+lists for the chosen part (for example, the aQFN73 nRF52840 symbol is not used for the 94-ball
+WLCSP version).
+
+Distributor data is shown as published, tagged with its source, credited on every sheet and in the
+report, and linked to the distributor's product page. It is fetched per run and not stored on
+disk. BluePrint-Gen is not affiliated with or endorsed by any data provider.
 
 Every blueprint is built from all applicable sources, each listed with an id (`[s1]`, `[s2]` ...)
 that tags the facts it provided. Structured vendor data takes priority; distributor data only fills
@@ -69,7 +80,7 @@ Input → Identify → Source gathering → Document fetch/extract → Validate 
 | `xml` | XML parser (elements, attributes, entities, CDATA) | ✅ |
 | `sexpr` | S-expression parser (KiCad file format) | ✅ |
 | `archive` | gzip decompression (zlib) and streaming tar reader | ✅ |
-| `sources` | External data sources | ✅ Mouser, ✅ ST pin data, ✅ KiCad symbols |
+| `sources` | External data sources | ✅ DigiKey, ✅ Mouser, ✅ ST pin data, ✅ KiCad symbols |
 | `identify` | Part-number normalization and decoding | planned |
 | `fetch` / `extract` | Document download, link checking, PDF text extraction | planned |
 | `validate` | Cross-checking data between sources | planned |
@@ -108,9 +119,14 @@ API keys are read from the environment, or from a `.env` file in the working dir
 
 ```
 MOUSER_API_KEY=<your Mouser Search API key>
+DIGIKEY_CLIENT_ID=<client id of your DigiKey production app>
+DIGIKEY_CLIENT_SECRET=<client secret of that app>
 ```
 
-Without a key the distributor lookup is skipped and only the other sources are used.
+The DigiKey app needs the "Product Information V4" API enabled. Each run uses one token request
+and one search; the account limits apply (1000 requests per day at the time of writing).
+
+Without a key (or id and secret) that distributor is skipped and only the other sources are used.
 The ST pin data needs no key. It is located through the GitHub API, which allows 60 unauthenticated
 requests per hour.
 
@@ -129,7 +145,7 @@ src/
   sexpr/    S-expression parser
   archive/  gzip + tar reader
   net/      HTTP client
-  sources/  external data sources (Mouser, ST pin data, KiCad symbols)
+  sources/  external data sources (DigiKey, Mouser, ST pin data, KiCad symbols)
   render/   output formats (Markdown, SVG drawing set)
   cli/      executable entry point
 tests/      unit tests

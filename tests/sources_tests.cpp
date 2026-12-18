@@ -1,6 +1,7 @@
 #include <optional>
 #include <string>
 
+#include "blueprint/sources/digikey.hpp"
 #include "blueprint/sources/kicad.hpp"
 #include "blueprint/sources/mouser.hpp"
 #include "blueprint/sources/st_pin_data.hpp"
@@ -401,6 +402,137 @@ void test_kicad_apply() {
     check(st.confidence == bp::Confidence::Low, "prefix match does not raise confidence");
 }
 
+constexpr std::string_view kDigikeyResponse = R"dk({
+  "ProductsCount": 3,
+  "ExactMatches": [],
+  "Products": [
+    {
+      "ManufacturerProductNumber": "SC0914(13)",
+      "Manufacturer": {"Id": 2648, "Name": "Raspberry Pi"},
+      "Description": {"ProductDescription": "IC MCU 32BIT EXT MEM 56QFN",
+                      "DetailedDescription": "ARM\u00ae Cortex\u00ae-M0+ Microcontroller IC 32-Bit Dual-Core 133MHz 56-QFN (7x7)"},
+      "Category": {"Name": "Integrated Circuits (ICs)",
+                   "ChildCategories": [{"Name": "Embedded",
+                                        "ChildCategories": [{"Name": "Microcontrollers", "ChildCategories": []}]}]},
+      "ProductStatus": {"Id": 0, "Status": "Active"},
+      "DatasheetUrl": "https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf",
+      "ProductUrl": "https://www.digikey.com/en/products/detail/raspberry-pi/SC0914-13/14306010",
+      "Parameters": [
+        {"ParameterId": 1, "ParameterText": "Core Processor", "ValueText": "ARM\u00ae Cortex\u00ae-M0+"},
+        {"ParameterText": "Speed", "ValueText": "133MHz"},
+        {"ParameterText": "Program Memory Size", "ValueText": "-"},
+        {"ParameterText": "RAM Size", "ValueText": "264K x 8"},
+        {"ParameterText": "DigiKey Programmable", "ValueText": "Not Verified"},
+        {"ParameterText": "Supplier Device Package", "ValueText": "56-QFN (7x7)"},
+        {"ParameterText": "Package / Case", "ValueText": "56-VFQFN Exposed Pad"}
+      ]
+    },
+    {
+      "ManufacturerProductNumber": "SC0915",
+      "Manufacturer": {"Name": "Raspberry Pi"},
+      "Category": {"Name": "Development Boards, Kits, Programmers"},
+      "ProductStatus": {"Status": "Obsolete"},
+      "DatasheetUrl": "//mm.digikey.com/Volume0/pico.pdf",
+      "Parameters": [{"ParameterText": "Package / Case", "ValueText": "Module"}]
+    },
+    {"ManufacturerProductNumber": "SC0915", "Manufacturer": {"Name": "Raspberry Pi"}}
+  ]
+})dk";
+
+void test_digikey_parse() {
+    const auto token = bp::sources::parse_token_response(R"({"access_token":"abc","expires_in":599})");
+    check(token && *token == "abc", "token parsed");
+    check(!bp::sources::parse_token_response(R"({"expires_in":599})"), "missing token rejected");
+    check(!bp::sources::parse_token_response("not json"), "invalid token JSON rejected");
+
+    const auto search = bp::sources::parse_keyword_response(kDigikeyResponse);
+    check(search && search->exact.empty() && search->products.size() == 3, "products parsed");
+    if (!search || search->products.size() != 3) return;
+    const auto& chip = search->products[0];
+    check(chip.manufacturer == "Raspberry Pi" && chip.category == "Microcontrollers", "nested names, deepest category");
+    check(chip.description.starts_with("ARM\xC2\xAE Cortex"), "detailed description, UTF-8 kept");
+    check(chip.status == "Active" && chip.package == "56-QFN (7x7)", "status and supplier package");
+    check(chip.parameters.size() == 7, "all parameters kept verbatim");
+    const auto& board = search->products[1];
+    check(board.datasheet_url == "https://mm.digikey.com/Volume0/pico.pdf", "protocol-relative link made absolute");
+    check(board.package == "Module" && board.product_url.empty(), "package falls back to Package / Case");
+
+    check(!bp::sources::parse_keyword_response("[]"), "non-object response rejected");
+    const auto empty = bp::sources::parse_keyword_response("{}");
+    check(empty && empty->products.empty(), "response without products is empty");
+}
+
+void test_digikey_choices() {
+    const auto search = bp::sources::parse_keyword_response(kDigikeyResponse);
+    if (!search) return;
+    check(bp::sources::select_product(*search, "sc0914(13)") == &search->products[0], "exact match, case-insensitive");
+    check(bp::sources::select_product(*search, "RP2040") == nullptr, "alias name is not an exact match");
+
+    const auto alias = bp::sources::product_choices(*search, "RP2040", 10);
+    check(alias.size() == 2 && alias[0]->manufacturer_part_number == "SC0914(13)",
+          "alias name offers all products in relevance order, duplicates merged");
+    const auto family = bp::sources::product_choices(*search, "SC09", 10);
+    check(family.size() == 2, "family prefix offers its versions");
+    check(bp::sources::product_choices(*search, "RP2040", 1).size() == 1, "choices capped at max");
+
+    bp::sources::DigikeySearch nrf;
+    for (const char* mpn : {"NRF52840-CKAA-R", "NRF52840-QIAA-R7", "NRF52832-QFAA-R"}) {
+        nrf.products.push_back({.manufacturer_part_number = mpn, .manufacturer = "Nordic", .description = {},
+                                .category = {}, .status = {}, .datasheet_url = {}, .product_url = {},
+                                .package = {}, .parameters = {}});
+    }
+    const auto versions = bp::sources::product_choices(nrf, "nRF52840", 10);
+    check(versions.size() == 2 && versions[1]->manufacturer_part_number == "NRF52840-QIAA-R7",
+          "family name offers only its own versions");
+}
+
+void test_package_pin_count() {
+    using bp::sources::package_pin_count;
+    check(package_pin_count("56-QFN (7x7)") == 56, "DigiKey supplier package");
+    check(package_pin_count("94-UFBGA, WLCSP") == 94, "ball count");
+    check(package_pin_count("28-DIP (0.300\", 7.62mm)") == 28, "dimensions ignored");
+    check(package_pin_count("QFN56") == 56 && package_pin_count("AQFN73") == 73, "KiCad style");
+    check(package_pin_count("LQFP48") == 48, "LQFP");
+    check(!package_pin_count("TO-220-3"), "no pin-count field in TO-220-3");
+    check(!package_pin_count("Module") && !package_pin_count(""), "no number");
+}
+
+void test_digikey_apply() {
+    const auto search = bp::sources::parse_keyword_response(kDigikeyResponse);
+    if (!search) return;
+    bp::Blueprint bp;
+    bp.identity.part_number = "sc0914(13)";
+    bp::sources::apply_digikey_product(bp, search->products[0], "2026-12-18");
+    check(bp.sources.size() == 1 &&
+              bp.sources[0].url == "https://www.digikey.com/en/products/detail/raspberry-pi/SC0914-13/14306010",
+          "product page is the source, unmodified");
+    check(bp.identity.manufacturer == "Raspberry Pi" && bp.identity.type == bp::DeviceType::Mcu,
+          "manufacturer and type filled");
+    check(bp.identity.part_number == "SC0914(13)", "manufacturer spelling adopted");
+    const auto value_of = [&](std::string_view name) -> std::string {
+        for (const auto& spec : bp.specs) {
+            if (spec.name == name) return spec.value;
+        }
+        return "<missing>";
+    };
+    check(value_of("Core Processor") == "ARM\xC2\xAE Cortex\xC2\xAE-M0+", "parameter value verbatim");
+    check(value_of("RAM Size") == "264K x 8" && value_of("Speed") == "133MHz", "parameters become spec rows");
+    check(value_of("Program Memory Size") == "<missing>", "'-' values skipped");
+    check(value_of("DigiKey Programmable") == "<missing>", "catalogue fields skipped");
+    check(value_of("Product Status") == "Active" && bp.gotchas.empty(), "active part has no lifecycle note");
+    bool tagged = true;
+    for (const auto& spec : bp.specs) tagged = tagged && spec.source_id == "s1";
+    check(tagged, "every DigiKey value is tagged with its source");
+    check(bp.documents.size() == 1 && !bp.documents[0].verified, "datasheet linked, unverified");
+
+    bp::Blueprint other;
+    other.identity.manufacturer = "Raspberry Pi Ltd";
+    bp::sources::apply_digikey_product(other, search->products[1], "2026-12-18");
+    check(other.identity.manufacturer == "Raspberry Pi Ltd", "existing identity kept");
+    check(other.sources[0].url == "https://www.digikey.com/", "missing product link falls back to DigiKey");
+    check(other.gotchas.size() == 1 && contains(other.gotchas[0].text, "Obsolete"), "obsolete part gets a note");
+}
+
 }  // namespace
 
 int main() {
@@ -415,5 +547,9 @@ int main() {
     test_kicad_match();
     test_kicad_footprint();
     test_kicad_apply();
+    test_digikey_parse();
+    test_digikey_choices();
+    test_package_pin_count();
+    test_digikey_apply();
     return bp::test::report();
 }

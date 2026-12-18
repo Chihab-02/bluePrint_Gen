@@ -88,6 +88,14 @@ int main() {
     // nesting limit
     check(!parses(std::string(100, '[') + std::string(100, ']')), "nesting depth limit");
 
+    // escape: the result must parse back to the original text
+    {
+        const std::string raw = "a\"b\\c\nd\te\x01" "f/\xc3\xa9";
+        const auto back = bp::json::parse("\"" + bp::json::escape(raw) + "\"");
+        check(back && back->as_string() && *back->as_string() == raw, "escape round-trips");
+        check(bp::json::escape("\"}],\"x\":\"") == "\\\"}],\\\"x\\\":\\\"", "escape blocks structure injection");
+    }
+
     std::cout << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

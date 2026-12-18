@@ -49,9 +49,23 @@ void test_url_encode() {
 
 }  // namespace
 
+void test_header_injection() {
+    // Rejected before any connection is made, so this needs no network.
+    const bp::net::HttpClient http;
+    const bp::net::PostRequest request{.url = "https://example.invalid/", .body = "{}",
+                                       .content_type = "application/json",
+                                       .headers = {"X-Test: a\r\nX-Injected: b"}};
+    const auto response = http.post(request);
+    check(!response && contains(response.error().message, "invalid HTTP header"), "CR/LF in a header is rejected");
+    const bp::net::PostRequest bad_type{.url = "https://example.invalid/", .body = "{}",
+                                        .content_type = "text/plain\nX-Injected: b", .headers = {}};
+    check(!http.post(bad_type), "CR/LF in the content type is rejected");
+}
+
 int main() {
     test_redact_url();
     test_redact_secret();
     test_url_encode();
+    test_header_injection();
     return bp::test::report();
 }

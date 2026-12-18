@@ -46,6 +46,7 @@ std::size_t chars_fitting(double width_px, double font_px);
 std::string fit(std::string text, std::size_t max_chars);          // adds "..." when cut
 std::vector<std::string> wrap(std::string_view text, std::size_t width);
 std::string host_of(std::string_view url);
+std::string provider_of(std::string_view url);   // "DigiKey", "KiCad Libraries, CC-BY-SA 4.0", ...
 std::string mv_text(std::int32_t mv);
 
 // ---------------------------------------------------------------------------

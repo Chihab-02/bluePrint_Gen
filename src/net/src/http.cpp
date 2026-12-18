@@ -56,11 +56,15 @@ Result<HttpResponse> HttpClient::get(const std::string& url) const {
 
 Result<HttpResponse> HttpClient::post_json(const std::string& url,
                                            const std::string& json_body) const {
-    return perform(url, &json_body);
+    const PostRequest request{.url = url, .body = json_body, .content_type = "application/json", .headers = {}};
+    return perform(url, &request);
 }
 
-Result<HttpResponse> HttpClient::perform(const std::string& url,
-                                         const std::string* json_body) const {
+Result<HttpResponse> HttpClient::post(const PostRequest& request) const {
+    return perform(request.url, &request);
+}
+
+Result<HttpResponse> HttpClient::perform(const std::string& url, const PostRequest* post) const {
     EasyHandle curl(curl_easy_init());
     if (!curl) return fail("curl_easy_init failed");
 
@@ -84,13 +88,19 @@ Result<HttpResponse> HttpClient::perform(const std::string& url,
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &response.body);
 
     HeaderList headers;
-    if (json_body != nullptr) {
-        curl_slist* list = curl_slist_append(nullptr, "Content-Type: application/json");
-        list = curl_slist_append(list, "Accept: application/json");
-        headers.reset(list);
+    if (post != nullptr) {
+        std::vector<std::string> lines = {"Content-Type: " + post->content_type, "Accept: application/json"};
+        lines.insert(lines.end(), post->headers.begin(), post->headers.end());
+        for (const std::string& line : lines) {
+            if (line.find_first_of("\r\n") != std::string::npos) return fail("invalid HTTP header line");
+            curl_slist* list = curl_slist_append(headers.get(), line.c_str());
+            if (list == nullptr) return fail("curl_slist_append failed");
+            static_cast<void>(headers.release());
+            headers.reset(list);
+        }
         curl_easy_setopt(h, CURLOPT_HTTPHEADER, headers.get());
-        curl_easy_setopt(h, CURLOPT_POSTFIELDS, json_body->c_str());
-        curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(json_body->size()));
+        curl_easy_setopt(h, CURLOPT_POSTFIELDS, post->body.c_str());
+        curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(post->body.size()));
     }
 
     const CURLcode rc = curl_easy_perform(h);

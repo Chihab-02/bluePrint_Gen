@@ -57,4 +57,8 @@ private:
 // Parses a complete JSON document (RFC 8259). Trailing non-whitespace is an error.
 Result<Value> parse(std::string_view text);
 
+// Escapes text for use inside a JSON string literal (without the quotes), so
+// untrusted input cannot change the structure of a request body.
+std::string escape(std::string_view text);
+
 }  // namespace bp::json

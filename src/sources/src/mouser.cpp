@@ -5,77 +5,19 @@
 #include <string>
 
 #include "blueprint/json/json.hpp"
+#include "common.hpp"
 
 namespace bp::sources {
+
+using detail::add_spec_if_missing;
+using detail::lifecycle_is_risky;
+using detail::lower;
+using detail::type_from_category;
 
 namespace {
 
 constexpr std::string_view kPartNumberEndpoint =
     "https://api.mouser.com/api/v1/search/partnumber";
-
-// Escapes a value for embedding inside a JSON string literal, so user input
-// cannot change the structure of the request body.
-std::string json_escape(std::string_view text) {
-    std::string out;
-    out.reserve(text.size() + 2);
-    for (const char c : text) {
-        switch (c) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof buf, "\\u%04x", static_cast<unsigned>(c));
-                    out += buf;
-                } else {
-                    out += c;
-                }
-        }
-    }
-    return out;
-}
-
-std::string lower(std::string_view text) {
-    std::string out(text);
-    for (char& c : out) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return out;
-}
-
-bool contains(std::string_view haystack, std::string_view needle) {
-    return haystack.find(needle) != std::string_view::npos;
-}
-
-DeviceType type_from_category(std::string_view category) {
-    const std::string c = lower(category);
-    if (contains(c, "microcontroller")) return DeviceType::Mcu;
-    if (contains(c, "microprocessor") || contains(c, "system on a chip") || contains(c, "soc")) return DeviceType::SoC;
-    if (contains(c, "development board") || contains(c, "development kit") || contains(c, "evaluation"))
-        return DeviceType::DevBoard;
-    if (contains(c, "module")) return DeviceType::Module;
-    if (contains(c, "sensor")) return DeviceType::Sensor;
-    return DeviceType::Unknown;
-}
-
-bool lifecycle_is_risky(std::string_view status) {
-    const std::string s = lower(status);
-    return contains(s, "not recommended") || contains(s, "obsolete") || contains(s, "end of life") ||
-           contains(s, "eol") || contains(s, "discontinued") || contains(s, "last time buy");
-}
-
-void add_spec_if_missing(Blueprint& bp, std::string_view name, const std::string& value,
-                         const std::string& source_id) {
-    if (value.empty()) return;
-    for (const Spec& spec : bp.specs) {
-        if (spec.name == name) return;
-    }
-    bp.specs.push_back(Spec{.name = std::string(name), .value = value, .unit = std::nullopt,
-                            .source_id = source_id});
-}
 
 }  // namespace
 
@@ -184,7 +126,7 @@ MouserClient::MouserClient(std::string api_key, const net::HttpClient& http)
 Result<std::string> MouserClient::search_part_number(std::string_view part_number) const {
     const std::string url = std::string(kPartNumberEndpoint) + "?apiKey=" + net::url_encode(api_key_);
     const std::string body =
-        R"({"SearchByPartRequest":{"mouserPartNumber":")" + json_escape(part_number) +
+        R"({"SearchByPartRequest":{"mouserPartNumber":")" + json::escape(part_number) +
         R"(","partSearchOptions":"Exact"}})";
 
     auto response = http_.post_json(url, body);
