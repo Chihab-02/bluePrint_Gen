@@ -11,14 +11,17 @@ peripheral list come from STMicroelectronics' open pin database; the remaining s
 marked with its own sources.*
 
 ```bash
-blueprint --svg STM32F103C8T6 > STM32F103C8T6.svg      # blueprint sheet (SVG)
+blueprint --svg STM32F103C8T6 > STM32F103C8T6.svg      # overview sheet (SVG)
+blueprint --sheets out STM32F103C8T6                    # full drawing set, one SVG per sheet
 blueprint STM32F103C8T6 > STM32F103C8T6.md              # Markdown report
 blueprint --mouser STM32F103C8T6                        # distributor lookup
 ```
 
-> **Status: early development (v0.1.0).** Sheet 1 (overview) is generated for any STM32 part
-> from structured data. More sheets (full pin table, peripheral pin map, sourcing, memory map,
-> package/footprint, reference circuit) and more device families are in progress.
+> **Status: early development (v0.1.0).** For any STM32 part the drawing set has an overview
+> sheet, a full pin table (every pin, all alternate functions) and a peripheral pin map (which
+> pins can carry each peripheral signal); long tables continue on extra sheets. More sheets
+> (sourcing, memory map, package/footprint, reference circuit) and more device families are in
+> progress.
 
 ## Design principles
 
@@ -33,7 +36,13 @@ blueprint --mouser STM32F103C8T6                        # distributor lookup
 | Source | Used for | Access |
 |--------|----------|--------|
 | [STM32_open_pin_data](https://github.com/STMicroelectronics/STM32_open_pin_data) (STMicroelectronics, BSD-3-Clause) | STM32 pinout, pin types and signals, core, clock, memory, supply range, peripherals | public, fetched at runtime |
-| [Mouser Search API](https://www.mouser.com/api-search/) | part identity, description, lifecycle, product links | free API key |
+| [Mouser Search API](https://www.mouser.com/api-search/) | any vendor: manufacturer, device type, description, category, lifecycle (NRND/obsolete becomes a note), datasheet link | free API key |
+
+Every blueprint is built from all applicable sources, each listed with an id (`[s1]`, `[s2]` ...)
+that tags the facts it provided. Structured vendor data takes priority; distributor data only fills
+gaps. Mouser data is merged only when its manufacturer part number matches the query exactly
+(case-insensitive); otherwise the candidates are listed and nothing is merged, so a chip name is
+never confused with, for example, its development kit.
 
 ## Architecture
 
@@ -45,7 +54,7 @@ Input → Identify → Source gathering → Document fetch/extract → Validate 
 | Module | Responsibility | Status |
 |--------|----------------|--------|
 | `core` | Data model (`Blueprint`, `Identity`, `Spec`, `Pin`, `Source`, ...) | ✅ |
-| `render` | Markdown report and SVG blueprint sheet | ✅ Markdown, ✅ SVG sheet 1 |
+| `render` | Markdown report and SVG blueprint sheets | ✅ Markdown, ✅ overview, pin table, peripheral pin map |
 | `cli` | Command-line entry point | ✅ basic |
 | `net` | HTTP(S) client (libcurl wrapper, secret redaction) | ✅ |
 | `json` | JSON parser (RFC 8259, recursive descent) | ✅ |
@@ -68,6 +77,10 @@ cmake --preset debug
 cmake --build --preset debug
 ./build/debug/bin/blueprint --svg STM32F103C8T6 > STM32F103C8T6.svg
 rsvg-convert -w 2400 STM32F103C8T6.svg -o STM32F103C8T6.png
+
+# Whole drawing set as one multi-page PDF
+./build/debug/bin/blueprint --sheets out/STM32F103C8T6 STM32F103C8T6
+rsvg-convert -f pdf -o STM32F103C8T6.pdf out/STM32F103C8T6/*.svg
 ```
 
 Use the `release` preset for an optimized build. Warnings are treated as errors.
@@ -87,6 +100,7 @@ API keys are read from the environment, or from a `.env` file in the working dir
 MOUSER_API_KEY=<your Mouser Search API key>
 ```
 
+Without a key the distributor lookup is skipped and only the other sources are used.
 The ST pin data needs no key. It is located through the GitHub API, which allows 60 unauthenticated
 requests per hour.
 
@@ -99,7 +113,7 @@ src/
   xml/      XML parser
   net/      HTTP client
   sources/  external data sources (Mouser, ST pin data)
-  render/   output formats (Markdown, SVG sheet)
+  render/   output formats (Markdown, SVG drawing set)
   cli/      executable entry point
 tests/      unit tests
 docs/       images
