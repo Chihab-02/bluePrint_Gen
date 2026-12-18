@@ -18,10 +18,13 @@ target_compile_options(bp_warnings INTERFACE
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror)
 
 find_package(CURL 8 REQUIRED)
+find_package(ZLIB REQUIRED)
 
 add_subdirectory(src/core)
 add_subdirectory(src/json)
 add_subdirectory(src/xml)
+add_subdirectory(src/sexpr)
+add_subdirectory(src/archive)
 add_subdirectory(src/net)
 add_subdirectory(src/sources)
 add_subdirectory(src/render)

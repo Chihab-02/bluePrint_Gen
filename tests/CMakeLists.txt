@@ -8,6 +8,8 @@ endfunction()
 
 bp_add_unit_test(json_tests    bp_json)
 bp_add_unit_test(xml_tests     bp_xml)
+bp_add_unit_test(sexpr_tests   bp_sexpr)
+bp_add_unit_test(archive_tests bp_archive ZLIB::ZLIB)
 bp_add_unit_test(net_tests     bp_net)
 bp_add_unit_test(sources_tests bp_sources)
 bp_add_unit_test(render_tests  bp_render bp_xml)
