@@ -1,7 +1,47 @@
-add_executable(json_tests json_tests.cpp)
-target_link_libraries(json_tests PRIVATE bp_json bp_warnings)
-add_test(NAME json_tests COMMAND json_tests)
+# Unit tests: one executable per module, each returns non-zero on failure.
+function(bp_add_unit_test name)
+    add_executable(${name} ${name}.cpp)
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(${name} PRIVATE ${ARGN} bp_warnings)
+    add_test(NAME ${name} COMMAND ${name})
+endfunction()
 
-add_executable(xml_tests xml_tests.cpp)
-target_link_libraries(xml_tests PRIVATE bp_xml bp_warnings)
-add_test(NAME xml_tests COMMAND xml_tests)
+bp_add_unit_test(json_tests    bp_json)
+bp_add_unit_test(xml_tests     bp_xml)
+bp_add_unit_test(net_tests     bp_net)
+bp_add_unit_test(sources_tests bp_sources)
+bp_add_unit_test(render_tests  bp_render bp_xml)
+
+# CLI tests: run the real executable in an empty directory (no .env) with the
+# API key cleared, so none of them can reach the network.
+set(BP_CLI_SANDBOX ${CMAKE_CURRENT_BINARY_DIR}/cli_sandbox)
+file(MAKE_DIRECTORY ${BP_CLI_SANDBOX})
+
+function(bp_add_cli_test name expected_output)
+    add_test(NAME cli_${name} COMMAND blueprint ${ARGN} WORKING_DIRECTORY ${BP_CLI_SANDBOX})
+    set_tests_properties(cli_${name} PROPERTIES
+        ENVIRONMENT "MOUSER_API_KEY="
+        PASS_REGULAR_EXPRESSION "${expected_output}")
+endfunction()
+
+# Exit codes are checked separately: PASS_REGULAR_EXPRESSION ignores them.
+function(bp_add_cli_exit_test name)
+    add_test(NAME cli_${name}_exit COMMAND blueprint ${ARGN} WORKING_DIRECTORY ${BP_CLI_SANDBOX})
+    set_tests_properties(cli_${name}_exit PROPERTIES ENVIRONMENT "MOUSER_API_KEY=" WILL_FAIL TRUE)
+endfunction()
+
+bp_add_cli_test(no_args             "usage:")
+bp_add_cli_test(unknown_option      "usage:" --bogus)
+bp_add_cli_test(unknown_option_arg  "usage:" --bogus STM32F103C8T6)
+bp_add_cli_test(svg_missing_arg     "usage:" --svg)
+bp_add_cli_test(mouser_missing_arg  "usage:" --mouser)
+bp_add_cli_test(too_many_args       "usage:" --svg a b)
+bp_add_cli_test(mouser_missing_key  "MOUSER_API_KEY is not set" --mouser STM32F103C8T6)
+
+bp_add_cli_exit_test(no_args)
+bp_add_cli_exit_test(unknown_option --bogus)
+bp_add_cli_exit_test(svg_missing_arg --svg)
+bp_add_cli_exit_test(mouser_missing_key --mouser STM32F103C8T6)
+
+# Offline success path: a non-STM32 query renders without any fetch.
+bp_add_cli_test(markdown_offline "# .*ESP32" ESP32-S3)
