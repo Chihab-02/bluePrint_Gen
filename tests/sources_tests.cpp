@@ -138,6 +138,91 @@ void test_mouser_errors() {
     check(!bp::sources::parse_search_response(""), "empty body rejected");
 }
 
+bp::sources::MouserPart mouser_part(std::string mpn, std::string category, std::string lifecycle = "",
+                                    std::string datasheet = "") {
+    return {.manufacturer_part_number = std::move(mpn), .manufacturer = "Nordic Semiconductor",
+            .description = "RF System on a Chip - SoC Bluetooth 5", .category = std::move(category),
+            .datasheet_url = std::move(datasheet), .product_url = "https://www.mouser.com/ProductDetail/949-X",
+            .lifecycle_status = std::move(lifecycle), .mouser_part_number = "949-X"};
+}
+
+void test_mouser_select() {
+    const std::vector<bp::sources::MouserPart> parts = {
+        mouser_part("nRF52840-PDK", "Bluetooth Development Tools", "Obsolete"),
+        mouser_part("nRF52840-QIAA-R", "RF System on a Chip - SoC"),
+    };
+    check(bp::sources::select_part(parts, "nRF52840") == nullptr, "chip name does not match its dev kit");
+    const auto* exact = bp::sources::select_part(parts, "NRF52840-qiaa-r");
+    check(exact && exact->manufacturer_part_number == "nRF52840-QIAA-R", "exact match is case-insensitive");
+    check(bp::sources::select_part({}, "X") == nullptr, "no results gives nullptr");
+    check(bp::sources::select_part(parts, "") == nullptr, "empty query gives nullptr");
+}
+
+void test_mouser_apply() {
+    bp::Blueprint bp;
+    bp.identity.part_number = "nrf52840-qiaa-r";
+    bp::sources::apply_mouser_part(bp, mouser_part("nRF52840-QIAA-R", "RF System on a Chip - SoC", "",
+                                                   "https://example.invalid/ds.pdf"),
+                                   "2026-12-18");
+    check(bp.sources.size() == 1 && bp.sources[0].id == "s1" &&
+              bp.sources[0].url == "https://www.mouser.com/ProductDetail/949-X",
+          "source is the public product page");
+    check(bp.identity.manufacturer == "Nordic Semiconductor", "manufacturer filled");
+    check(bp.identity.type == bp::DeviceType::SoC, "type from category");
+    check(bp.identity.part_number == "nRF52840-QIAA-R", "manufacturer spelling adopted");
+    bool description = false, lifecycle = false;
+    for (const auto& spec : bp.specs) {
+        description = description || (spec.name == "Description" && spec.source_id == "s1");
+        lifecycle = lifecycle || spec.name == "Lifecycle";
+    }
+    check(description, "description spec tagged with source");
+    check(!lifecycle, "empty lifecycle not added");
+    check(bp.gotchas.empty(), "no lifecycle note for active part");
+    check(bp.documents.size() == 1 && !bp.documents[0].verified &&
+              bp.documents[0].kind == bp::DocumentKind::Datasheet,
+          "datasheet added, unverified");
+
+    bp::sources::apply_mouser_part(bp, mouser_part("nRF52840-QIAA-R", "x", "", "https://example.invalid/ds.pdf"),
+                                   "2026-12-18");
+    check(bp.documents.size() == 1, "same datasheet not added twice");
+    check(bp.sources.size() == 2 && bp.sources[1].id == "s2", "next source id");
+
+    // Existing data (e.g. from ST) wins; Mouser only fills gaps.
+    bp::Blueprint st;
+    st.identity.manufacturer = "STMicroelectronics";
+    st.identity.type = bp::DeviceType::Mcu;
+    st.identity.part_number = "STM32F103C8T6";
+    st.specs.push_back({.name = "Description", .value = "from ST", .unit = std::nullopt, .source_id = "s1"});
+    bp::sources::apply_mouser_part(st, mouser_part("STM32F103C8T6TR", "Sensors"), "2026-12-18");
+    check(st.identity.manufacturer == "STMicroelectronics", "manufacturer not overwritten");
+    check(st.identity.type == bp::DeviceType::Mcu, "type not overwritten");
+    check(st.identity.part_number == "STM32F103C8T6", "different part number not adopted");
+    check(st.specs[0].value == "from ST", "existing spec not overwritten");
+
+    for (const std::string_view status : {"Not Recommended for New Designs", "Obsolete", "End of Life"}) {
+        bp::Blueprint old;
+        bp::sources::apply_mouser_part(old, mouser_part("X1", "8-bit Microcontrollers - MCU", std::string(status)),
+                                       "2026-12-18");
+        check(old.gotchas.size() == 1 && contains(old.gotchas[0].text, status) && old.gotchas[0].source_id == "s1",
+              "lifecycle note: " + std::string(status));
+        check(old.identity.type == bp::DeviceType::Mcu, "8-bit MCU category is MCU");
+    }
+
+    const std::pair<std::string_view, bp::DeviceType> categories[] = {
+        {"ARM Microcontrollers - MCU", bp::DeviceType::Mcu},
+        {"Multiprotocol Modules", bp::DeviceType::Module},
+        {"Development Boards & Kits - ARM", bp::DeviceType::DevBoard},
+        {"Accelerometers Sensors", bp::DeviceType::Sensor},
+        {"Microprocessors - MPU", bp::DeviceType::SoC},
+        {"Thick Film Resistors - SMD", bp::DeviceType::Unknown},
+    };
+    for (const auto& [category, type] : categories) {
+        bp::Blueprint b;
+        bp::sources::apply_mouser_part(b, mouser_part("X", std::string(category)), "2026-12-18");
+        check(b.identity.type == type, "category: " + std::string(category));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -145,5 +230,7 @@ int main() {
     test_apply_st_mcu();
     test_mouser_success();
     test_mouser_errors();
+    test_mouser_select();
+    test_mouser_apply();
     return bp::test::report();
 }

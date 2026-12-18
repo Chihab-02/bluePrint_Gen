@@ -1,6 +1,7 @@
 #include "blueprint/sources/mouser.hpp"
 
 #include <cstdio>
+#include <string>
 
 #include "blueprint/json/json.hpp"
 
@@ -36,7 +37,94 @@ std::string json_escape(std::string_view text) {
     return out;
 }
 
+std::string lower(std::string_view text) {
+    std::string out(text);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return out;
+}
+
+bool contains(std::string_view haystack, std::string_view needle) {
+    return haystack.find(needle) != std::string_view::npos;
+}
+
+DeviceType type_from_category(std::string_view category) {
+    const std::string c = lower(category);
+    if (contains(c, "microcontroller")) return DeviceType::Mcu;
+    if (contains(c, "microprocessor") || contains(c, "system on a chip") || contains(c, "soc")) return DeviceType::SoC;
+    if (contains(c, "development board") || contains(c, "development kit") || contains(c, "evaluation"))
+        return DeviceType::DevBoard;
+    if (contains(c, "module")) return DeviceType::Module;
+    if (contains(c, "sensor")) return DeviceType::Sensor;
+    return DeviceType::Unknown;
+}
+
+bool lifecycle_is_risky(std::string_view status) {
+    const std::string s = lower(status);
+    return contains(s, "not recommended") || contains(s, "obsolete") || contains(s, "end of life") ||
+           contains(s, "eol") || contains(s, "discontinued") || contains(s, "last time buy");
+}
+
+void add_spec_if_missing(Blueprint& bp, std::string_view name, const std::string& value,
+                         const std::string& source_id) {
+    if (value.empty()) return;
+    for (const Spec& spec : bp.specs) {
+        if (spec.name == name) return;
+    }
+    bp.specs.push_back(Spec{.name = std::string(name), .value = value, .unit = std::nullopt,
+                            .source_id = source_id});
+}
+
 }  // namespace
+
+const MouserPart* select_part(const std::vector<MouserPart>& parts, std::string_view part_number) {
+    const std::string wanted = lower(part_number);
+    if (wanted.empty()) return nullptr;
+    for (const MouserPart& part : parts) {
+        if (lower(part.manufacturer_part_number) == wanted) return &part;
+    }
+    return nullptr;
+}
+
+void apply_mouser_part(Blueprint& bp, const MouserPart& part, std::string_view retrieved_at) {
+    const std::string source_id = "s" + std::to_string(bp.sources.size() + 1);
+    bp.sources.push_back(Source{.id = source_id,
+                                .url = part.product_url.empty() ? "https://www.mouser.com/" : part.product_url,
+                                .page = std::nullopt,
+                                .retrieved_at = std::string(retrieved_at)});
+
+    Identity& id = bp.identity;
+    if (id.manufacturer.empty()) id.manufacturer = part.manufacturer;
+    if (id.type == DeviceType::Unknown) id.type = type_from_category(part.category);
+    // Adopt the manufacturer's spelling when it is the same part number.
+    if (!part.manufacturer_part_number.empty() &&
+        lower(id.part_number) == lower(part.manufacturer_part_number)) {
+        id.part_number = part.manufacturer_part_number;
+    }
+
+    add_spec_if_missing(bp, "Description", part.description, source_id);
+    add_spec_if_missing(bp, "Category", part.category, source_id);
+    add_spec_if_missing(bp, "Lifecycle", part.lifecycle_status, source_id);
+
+    if (lifecycle_is_risky(part.lifecycle_status)) {
+        bp.gotchas.push_back(Gotcha{.text = "Lifecycle: " + part.lifecycle_status +
+                                            ". Check availability and a successor before designing in.",
+                                    .source_id = source_id});
+    }
+
+    if (!part.datasheet_url.empty()) {
+        bool known = false;
+        for (const Document& doc : bp.documents) known = known || doc.url == part.datasheet_url;
+        if (!known) {
+            bp.documents.push_back(Document{.kind = DocumentKind::Datasheet,
+                                            .title = "Datasheet (linked by Mouser)",
+                                            .url = part.datasheet_url,
+                                            .verified = false,
+                                            .revision = std::nullopt});
+        }
+    }
+}
 
 Result<std::vector<MouserPart>> parse_search_response(std::string_view json_body) {
     auto doc = json::parse(json_body);

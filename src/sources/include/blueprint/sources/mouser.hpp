@@ -4,6 +4,7 @@
 #include <string_view>
 #include <vector>
 
+#include "blueprint/model.hpp"
 #include "blueprint/net/http.hpp"
 #include "blueprint/result.hpp"
 
@@ -24,6 +25,17 @@ struct MouserPart {
 // Parses a Mouser search response body. Fails if the JSON is invalid or the
 // response's "Errors" array is non-empty (Mouser reports errors with HTTP 200).
 Result<std::vector<MouserPart>> parse_search_response(std::string_view json_body);
+
+// The result whose manufacturer part number equals `part_number`
+// (case-insensitive), or nullptr. Mouser's "Exact" search also returns related
+// parts (e.g. a dev kit for a chip name), so nothing looser is accepted.
+const MouserPart* select_part(const std::vector<MouserPart>& parts, std::string_view part_number);
+
+// Merges distributor data into a Blueprint as a new Source (the public product
+// page). Fills identity fields that are still empty, adds Description /
+// Category / Lifecycle spec rows, a note for NRND / obsolete / end-of-life
+// parts, and the datasheet link (unverified) if Mouser has one.
+void apply_mouser_part(Blueprint& blueprint, const MouserPart& part, std::string_view retrieved_at);
 
 // Client for the Mouser Search API (v1).
 // Free tier: 30 calls/min, 1000 calls/day, 50 results/call.

@@ -58,6 +58,29 @@ bp::Blueprint build_blueprint(std::string_view query) {
             std::cerr << "warning: " << mcu.error().message << '\n';
         }
     }
+
+    // Distributor data for any part; skipped (not an error) without an API key.
+    if (const auto api_key = bp::read_setting("MOUSER_API_KEY")) {
+        const bp::net::HttpClient http(bp::net::HttpOptions{.max_redirects = 0});
+        const bp::sources::MouserClient mouser(*api_key, http);
+        const auto parts = mouser.search(query);
+        if (!parts) {
+            std::cerr << "warning: " << parts.error().message << '\n';
+        } else if (const auto* part = bp::sources::select_part(*parts, query)) {
+            bp::sources::apply_mouser_part(blueprint, *part, today());
+            std::cerr << "Mouser: " << part->manufacturer_part_number << " (" << part->manufacturer << ")\n";
+        } else if (parts->empty()) {
+            std::cerr << "Mouser: no results for " << query << '\n';
+        } else {
+            std::cerr << "Mouser: no exact match for " << query << "; not merged. Candidates:";
+            for (std::size_t k = 0; k < parts->size() && k < 5; ++k) {
+                std::cerr << ' ' << (*parts)[k].manufacturer_part_number;
+            }
+            std::cerr << (parts->size() > 5 ? " ...\n" : "\n");
+        }
+    } else {
+        std::cerr << "note: MOUSER_API_KEY not set; skipping distributor lookup\n";
+    }
     return blueprint;
 }
 
