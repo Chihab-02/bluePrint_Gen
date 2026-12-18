@@ -37,12 +37,20 @@ blueprint --mouser STM32F103C8T6                        # distributor lookup
 |--------|----------|--------|
 | [STM32_open_pin_data](https://github.com/STMicroelectronics/STM32_open_pin_data) (STMicroelectronics, BSD-3-Clause) | STM32 pinout, pin types and signals, core, clock, memory, supply range, peripherals | public, fetched at runtime |
 | [Mouser Search API](https://www.mouser.com/api-search/) | any vendor: manufacturer, device type, description, category, lifecycle (NRND/obsolete becomes a note), datasheet link | free API key |
+| [KiCad symbol libraries](https://gitlab.com/kicad/libraries/kicad-symbols) (KiCad Library Team, CC-BY-SA 4.0 with design exception) | pinout for parts without a vendor pin source (Nordic, RP2040, ESP32 modules, AVR, sensors, interface ICs ...), package from the default footprint, datasheet link | public, downloaded once (~12 MB) and cached locally |
 
 Every blueprint is built from all applicable sources, each listed with an id (`[s1]`, `[s2]` ...)
 that tags the facts it provided. Structured vendor data takes priority; distributor data only fills
 gaps. Mouser data is merged only when its manufacturer part number matches the query exactly
 (case-insensitive); otherwise the candidates are listed and nothing is merged, so a chip name is
 never confused with, for example, its development kit.
+
+KiCad symbols are used only when no vendor pin source covered the part. Matching is
+case-insensitive; a lowercase `x` in a symbol name is a wildcard (`STM32F103C8Tx`), and an
+ordering suffix of up to three characters is accepted (`ATMEGA328P-PU` → `ATmega328P-P`). Longer
+or ambiguous names are not guessed: the closest symbol names are listed instead. The KiCad
+libraries are not redistributed by this project; they are downloaded at runtime from the KiCad
+GitLab archive, kept in the local cache, and credited as a source on every sheet that uses them.
 
 ## Architecture
 
@@ -59,7 +67,9 @@ Input → Identify → Source gathering → Document fetch/extract → Validate 
 | `net` | HTTP(S) client (libcurl wrapper, secret redaction) | ✅ |
 | `json` | JSON parser (RFC 8259, recursive descent) | ✅ |
 | `xml` | XML parser (elements, attributes, entities, CDATA) | ✅ |
-| `sources` | External data sources | ✅ Mouser, ✅ ST pin data |
+| `sexpr` | S-expression parser (KiCad file format) | ✅ |
+| `archive` | gzip decompression (zlib) and streaming tar reader | ✅ |
+| `sources` | External data sources | ✅ Mouser, ✅ ST pin data, ✅ KiCad symbols |
 | `identify` | Part-number normalization and decoding | planned |
 | `fetch` / `extract` | Document download, link checking, PDF text extraction | planned |
 | `validate` | Cross-checking data between sources | planned |
@@ -68,9 +78,9 @@ Input → Identify → Source gathering → Document fetch/extract → Validate 
 ## Building
 
 Requirements: a C++23 compiler (tested with GCC 16 / MSYS2 UCRT64 on Windows), CMake ≥ 3.25,
-Ninja, libcurl ≥ 8. Optional: librsvg (`rsvg-convert`) to export sheets to PNG/PDF.
+Ninja, libcurl ≥ 8, zlib. Optional: librsvg (`rsvg-convert`) to export sheets to PNG/PDF.
 
-On MSYS2 UCRT64: `pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,curl,librsvg}`
+On MSYS2 UCRT64: `pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,curl,zlib,librsvg}`
 
 ```bash
 cmake --preset debug
@@ -104,6 +114,11 @@ Without a key the distributor lookup is skipped and only the other sources are u
 The ST pin data needs no key. It is located through the GitHub API, which allows 60 unauthenticated
 requests per hour.
 
+| Variable | Effect |
+|----------|--------|
+| `BLUEPRINT_CACHE_DIR` | where downloaded data is kept (default `cache/`; the KiCad archive is refreshed after 30 days) |
+| `BLUEPRINT_OFFLINE=1` | no network access; only already-cached data is used |
+
 ## Project layout
 
 ```
@@ -111,8 +126,10 @@ src/
   core/     data model, Result/Error, configuration, sample data
   json/     JSON parser
   xml/      XML parser
+  sexpr/    S-expression parser
+  archive/  gzip + tar reader
   net/      HTTP client
-  sources/  external data sources (Mouser, ST pin data)
+  sources/  external data sources (Mouser, ST pin data, KiCad symbols)
   render/   output formats (Markdown, SVG drawing set)
   cli/      executable entry point
 tests/      unit tests
